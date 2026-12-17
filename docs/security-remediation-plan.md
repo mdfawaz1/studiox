@@ -58,7 +58,7 @@ The report is a **passive, external scan**. It did not log in, did not test the 
 | H | `X-XSS-Protection: 1; mode=block` is deprecated. | Minor. | Remove it, or set it to `0`. |
 | I | App email goes through a personal-style Gmail SMTP login, which has daily sending limits. | Reliability and brand alignment. | Move to a Workspace address now; consider a transactional provider later. |
 | J | Ten old rollback images, disk at 81%. | Hygiene. | Keep the latest two, delete the rest. |
-| K | **`X-Forwarded-For` can be spoofed.** The API takes the *first* address in that header as the visitor's IP, and nginx forwards whatever the visitor sent. Found 17 Dec by reading `httpx.ClientIP` and `nginx.conf` (not exploited). | The 10-per-minute login limit per IP can be bypassed by changing a fake address on each request; session and audit logs can record a forged IP. Per-email lockout and MFA still apply. | In nginx, overwrite the header: `proxy_set_header X-Forwarded-For $remote_addr;` in every proxied location. Step A1 of the Cloudflare runbook; independent of the CDN. |
+| K | ~~**`X-Forwarded-For` can be spoofed.**~~ **Fixed 17 Dec 2026.** The API takes the *first* address in that header as the visitor's IP, and nginx forwards whatever the visitor sent. Found 17 Dec by reading `httpx.ClientIP` and `nginx.conf` (not exploited). | The 10-per-minute login limit per IP can be bypassed by changing a fake address on each request; session and audit logs can record a forged IP. Per-email lockout and MFA still apply. | In nginx, overwrite the header: `proxy_set_header X-Forwarded-For $remote_addr;` in every proxied location. Step A1 of the Cloudflare runbook; independent of the CDN. |
 
 ## 4. The plan, in order
 
@@ -69,9 +69,9 @@ The report is a **passive, external scan**. It did not log in, did not test the 
 
 ### Phase 1: this week (about 1 day of work, seconds of downtime)
 All nginx changes go in `deploy/nginx/nginx/nginx.conf`, once, as one shared snippet so every host gets them. One gotcha: a `location` that sets its own `add_header` (we have one, `/uploads/`) drops the server-level headers, so the snippet is included there too.
-0. Fix `X-Forwarded-For` spoofing (K).
-1. Add headers for all four hosts: HSTS (staged, below), Referrer-Policy, Permissions-Policy, COOP `same-origin-allow-popups`, CORP `same-site`. Skip COEP (finding 12).
-2. `server_tokens off`; hide `X-Powered-By`; set `poweredByHeader: false` in `apps/web/next.config.mjs`; drop `X-XSS-Protection`.
+0. ~~Fix `X-Forwarded-For` spoofing (K).~~ **Done 17 Dec 2026.** nginx now overwrites the header with the real connection address in every proxied location; proven with a before/after test.
+1. ~~Add headers for all four hosts~~ **Done 17 Dec 2026** (verified on all four): HSTS at `max-age=300` (stage 1 of the rollout below), Referrer-Policy, Permissions-Policy, COOP `same-origin-allow-popups`, CORP `same-site` (images and uploads stay `cross-origin` because our emails embed the logo). COEP deliberately skipped (finding 12).
+2. ~~`server_tokens off`; hide `X-Powered-By`~~ **Done 17 Dec 2026** (the `Server` header no longer shows a version; `X-Powered-By` is removed at nginx for all hosts). Still to do: `poweredByHeader: false` in `apps/web/next.config.mjs` (cosmetic, nginx already hides it) and drop `X-XSS-Protection`.
 3. Upgrade nginx from the end-of-life 1.27 line to a supported stable release; pin the version.
 4. ~~Add the catch-all server that refuses unknown host names and bare-IP TLS handshakes (finding 1).~~ **Done 17 Dec 2026.** Bare IP, unknown host names and the API through the IP now refuse the connection; all four real sites verified. Backup of the old config: `/home/ubuntu/nginx.conf.bak-pre-default-server` on the server.
 5. Add `limit_req` on the login and auth API paths.
@@ -111,3 +111,16 @@ curl -sI https://1herosocial.ai/ | grep -iE "^server|x-powered-by"      # should
 nc -vz 13.63.245.166 3201 5435 5436                                   # should be closed from outside
 dig +short TXT _dmarc.1herosocial.ai                                  # p=reject
 ```
+
+## 7. Progress log
+
+| Date | Change | Verified how |
+|---|---|---|
+| 17 Dec 2026 | Catch-all nginx servers: bare IP / unknown host names refused (finding 1, first half) | Bare IP, made-up host and API-through-IP all refused; 4 real sites 200 |
+| 17 Dec 2026 | `X-Forwarded-For` overwritten with the real address (extra issue K) | Throwaway before/after test: fake `6.6.6.6` reached the backend before, not after |
+| 17 Dec 2026 | HSTS (300 s), Referrer-Policy, Permissions-Policy, COOP, CORP; `server_tokens off`; `X-Powered-By` hidden (findings 2, 5 part, 8-11) | `curl -I` on all four hosts; browser load of 5 pages with no new errors; image exception checked |
+| 17 Dec 2026 | Cloudflare DNS prepared (14 records imported, all DNS-only); name servers changed at GoDaddy, waiting for the registry | Cloudflare answers identical to GoDaddy for every record type |
+
+**Next HSTS stages** (each one only after a quiet day): `max-age=86400` → `604800` → `15552000` (6 months) → `31536000`. Add `includeSubDomains` only after checking DNS for any other sub-domain on plain HTTP. No `preload` for now.
+
+**Noted, not part of the report:** the FS8 landing page's own CSP blocks a Meta tracking script (`meta-capi-param-builder-clientjs` from jsdelivr/unpkg). That is a marketing-tracking issue in that app's CSP, unrelated to these changes.
