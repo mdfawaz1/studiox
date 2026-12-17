@@ -124,6 +124,13 @@ dig +short TXT _dmarc.1herosocial.ai                                  # p=reject
 | 17 Dec 2026 | nginx upgraded from the end-of-life 1.27 to 1.31.11 and pinned (finding 5, rest) | New image tested against the live config first; all sites, headers, certificates and TLS 1.2/1.3-only checked after |
 | 17 Dec 2026 | nginx rate limit on credential endpoints (finding 13, login advice) | 40-request burst: first ~20 pass, rest get 429; normal API path never limited; real POST still reaches the API |
 
+| 17 Dec 2026 | CSP stage 1 on the main site (finding 3): stricter `'strict-dynamic'` policy shipped as **report-only** beside the unchanged enforced one; `frame-ancestors 'none'` added | Local production build: 8 public pages, 0 violations; browser test: Stripe and Tag Manager still load, inline/nonce-less scripts blocked; live site: 0 violations |
+
+**CSP rollout (finding 3), remaining stages:**
+1. *Now:* main site runs both policies. Watch `docker logs projectx-web-1 | grep "\[csp-report\]"` for a few days of real use, including logged-in admin pages and the Stripe payment page.
+2. *If the log stays empty:* move `'strict-dynamic'` into the enforced policy in `apps/web/src/middleware.ts` and drop the report-only header.
+3. *Studio landing pages* (`/home/ubuntu/fs8-landing`, `/home/ubuntu/bft-taman-jurong-landing`): separate apps that currently allow `'unsafe-inline'`. Same approach: nonce plus `'strict-dynamic'`, report-only first. Also fix their blocked Meta script while there.
+
 **Next HSTS stages** (each one only after a quiet day): `max-age=86400` → `604800` → `15552000` (6 months) → `31536000`. Add `includeSubDomains` only after checking DNS for any other sub-domain on plain HTTP. No `preload` for now.
 
 **Noted, not part of the report:** the FS8 landing page's own CSP blocks a Meta tracking script (`meta-capi-param-builder-clientjs` from jsdelivr/unpkg). That is a marketing-tracking issue in that app's CSP, unrelated to these changes.
