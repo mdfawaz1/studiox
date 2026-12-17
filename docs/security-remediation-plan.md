@@ -1,0 +1,110 @@
+# Security remediation plan
+
+**Source:** iCompaas "Security Infrastructure Assessment", ref `PSR-1HE-a2a5ded6`, dated 11 Dec 2026 (111 pages, 15 findings: 7 High, 6 Medium, 2 Informational).
+**Prepared:** 17 Dec 2026, after checking each finding against the live server, live DNS and our code. Nothing in this plan has been changed yet.
+
+## 1. How to read the report
+
+The report is a **passive, external scan**. It did not log in, did not test the application, and says its findings "should be independently verified". I verified each one. The result:
+
+| Verdict | Findings | Meaning |
+|---|---|---|
+| **Real, fix it** | 1, 2, 5, 8, 9, 10, 11, 12 | Confirmed on the live site today |
+| **Real in part** | 3, 4, 6 | A real gap, but narrower or different than the report says |
+| **False alarm / accept** | 7, 13 | Public pages that are meant to be public; the login protections the report asks for already exist |
+| **Informational** | 14, 15 | Watch-list items, no defect |
+
+**Things in the report that do not agree with each other** (raise with iCompaas before it is used as certification evidence):
+
+- The summary says "one CRITICAL host" and "22 management/DB ports exposed". The findings table shows **0 Critical**, the controls checklist marks "Management Port Exposure" **PASS**, and the only ports scanned on the IP were 22, 80, 443 and 3201.
+- Finding 7 calls our own public site, `www`, and the two studio landing pages "internal sites".
+- Finding 13 says "35 login portals" in its advice but lists 3.
+- Finding 13's 26 "unauthenticated API endpoints" are public pages: about, pricing, privacy, terms, robots.txt, sitemap.xml.
+- Finding 4 (DKIM) says signing "has not been verified".
+- The nginx CVE list is matched on the version string only; the report itself says these may be false positives.
+
+## 2. Finding by finding
+
+| # | Finding (report severity) | What I verified | Fix | Effort / risk |
+|---|---|---|---|---|
+| 1 | **Direct IP access** (High) — *bare-IP part fixed 17 Dec; CDN part open* | `https://13.63.245.166` serves the app, because DNS points straight at the server (no CDN in front). Ports 3200/3201 were reachable on 11 Dec; **today they are blocked** (ufw allows them only from the internal Docker network; I tested from outside). | Phase 1: add a catch-all nginx server that refuses requests for any other host name and any bare-IP TLS handshake (`ssl_reject_handshake on`). Phase 2: put a CDN/WAF in front and allow only its addresses to reach ports 80/443. | Small / low. The CDN part is item 6. |
+| 2 | **No HSTS** (High) | Confirmed missing on all 4 hosts. | `Strict-Transport-Security` set once in nginx for all hosts. Roll out in steps (see section 4). **Do not use `preload` yet.** | Small / low if staged |
+| 3 | **CSP bypass** (High) | Main site (`1herosocial.ai`, `www`): scripts use a per-request nonce, which is good. The two **studio landing pages** use `script-src 'unsafe-inline'`, which is the real weakness. `style-src 'unsafe-inline'` is on all hosts (needed by Next.js; low risk). | Move the two landing apps to a nonce-based CSP like the main site. Keep GTM/Meta pixel working (use `'strict-dynamic'`). Test in report-only mode first. | Medium / medium: can break tracking scripts if rushed |
+| 4 | **DKIM misconfigured** (High) | `google._domainkey` DKIM record exists; SPF is `include:_spf.google.com ~all`; DMARC is `p=quarantine` with reports going to a GoDaddy mailbox nobody reads. The app itself sends mail through `smtp.gmail.com` **as a gmail.com address**, which DMARC for our domain does not cover. | (a) In Google Workspace admin, confirm DKIM signing is ON. (b) Point DMARC reports to a mailbox we read; after 2-4 clean weeks set `p=reject` and SPF `-all`. (c) Send app email from an `@1herosocial.ai` address. | Small / low; DMARC reject needs the monitoring period first |
+| 5 | **Version fingerprinting** (High) | `Server: nginx/1.27.5` and `X-Powered-By: Next.js` are public. We pin `nginx:1.27-alpine`, a release line that has reached end-of-life. | Upgrade to a supported nginx (1.28+ stable), pinned. Add `server_tokens off` and hide `X-Powered-By` at nginx; also `poweredByHeader: false` in the Next config. | Small / low (test `nginx -t`, seconds of downtime) |
+| 6 | **No WAF** (High) | True: DNS goes straight to EC2. Mitigations already in the app: login lockout, captcha, auth rate limiter, authenticator-app MFA, fail2ban on the host. | Decision needed (section 5): Cloudflare in front (DNS change at GoDaddy) or AWS WAF with CloudFront. Then lock the firewall to the CDN's ranges. | Medium / medium: webhooks (Stripe, Meta/WhatsApp) must be allowed through |
+| 7 | **"Internal" sites exposed** (High) | The 3 hosts are `bfttamanjurong`, `fs8tanjongpagar` and `www`, the public site and landing pages. They are meant to be public. | Accept with a written reason. Confirm no admin or staging pages live on those two landing hosts. | None |
+| 8 | Referrer-Policy missing (Medium) | Confirmed. | `strict-origin-when-cross-origin` | Small / none |
+| 9 | Permissions-Policy missing (Medium) | Confirmed. | Deny camera, microphone, geolocation, payment where not needed (allow `payment` for Stripe on our own pages). | Small / low |
+| 10 | Cross-Origin-Resource-Policy missing (Medium) | Confirmed. | `same-site` | Small / low |
+| 11 | Cross-Origin-Opener-Policy missing (Medium) | Confirmed. | `same-origin-allow-popups`, **not** `same-origin`, because Stripe and social sign-in open pop-ups. | Small / low if that value is used |
+| 12 | Cross-Origin-Embedder-Policy missing (Medium) | Confirmed. | **Recommend not enabling** `require-corp`: it would break Stripe, Google Tag Manager and the Meta pixel. Record as an accepted risk with this reason. | None / documented |
+| 13 | Exposed endpoints (Medium) | Mostly public pages. The login page is public by design and already has lockout, captcha, rate limiting and MFA. | Add nginx-level `limit_req` on login and auth API paths as an extra layer. Accept the rest with a written reason. | Small / low |
+| 14 | Look-alike domains (Info) | `herosocial.ai` (a missing-"1" variant) has working email records. The other two are sub-domains of `cial.ai` / `al.ai`, which we cannot register. | Monitor (domain-watch service); add to the ISO risk register; consider registering close variants. Not urgent. | Optional cost |
+| 15 | WHOIS (Info) | Privacy is already on. Registered at GoDaddy, expires 6 May 2028. | Turn on auto-renew, calendar reminders at 60/30/7 days, MFA on the GoDaddy account. | Small |
+
+## 3. Extra issues I found that the report did not mention
+
+| # | Issue | Why it matters | Fix |
+|---|---|---|---|
+| A | **Postgres (5436) and PgBouncer (5435) are published on every network interface** by Docker. Docker bypasses the host firewall (ufw). From the internet today they are blocked, so the AWS security group must be doing it. | One security-group mistake away from a public database. | Bind them to the server's private address (`172.31.39.8:5435:5432`), not `0.0.0.0`. The API reaches the database through that address, so `127.0.0.1` would break it. Needs a short maintenance window. |
+| B | **Leftover passwords on the server:** two stopped test containers (`glofox-api`, `glofox-idle`) hold a Glofox password in their settings, plus test scripts in `/tmp`. These came from my earlier Glofox testing. | A plaintext credential at rest. | Delete both containers, the scripts and the 3.67 GB Playwright image. **Change that Glofox password** (it was also pasted in chat). |
+| C | **Ad-hoc scripts in `/home/ubuntu`:** about 15 `.sql` files that touch lead/studio data and a `decode_session.py`. | Unreviewed access to customer data; ISO asks for controlled access. | Review, then delete or move to a restricted folder. |
+| D | **SSH (port 22) is open to the whole internet.** It is key-only, root login is off, and fail2ban is running, which is good. | Needless exposure. | Allow only your office/VPN address in the AWS security group, or switch to AWS Session Manager. |
+| E | **96 pending operating-system updates.** Unattended upgrades are enabled. | Patch evidence for ISO. | Apply, reboot in a window, record the date. |
+| F | **The two landing apps run directly on the host (pm2), outside the repo and our deploy process**, in `/home/ubuntu/fs8-landing` and `/home/ubuntu/bft-taman-jurong-landing`. | No version control, no scan, no repeatable patching; this is also why finding 3 needs separate work. | Bring them into the repo and containerise them, or at minimum version them in git. |
+| G | **My AWS access cannot read the EC2 firewall (security group) rules**, so I could not verify them. | The report's port findings depend on them. | You check the console (list below) or grant read-only EC2 access. |
+| H | `X-XSS-Protection: 1; mode=block` is deprecated. | Minor. | Remove it, or set it to `0`. |
+| I | App email goes through a personal-style Gmail SMTP login, which has daily sending limits. | Reliability and brand alignment. | Move to a Workspace address now; consider a transactional provider later. |
+| J | Ten old rollback images, disk at 81%. | Hygiene. | Keep the latest two, delete the rest. |
+
+## 4. The plan, in order
+
+### Phase 0: today (about 1 hour, no downtime)
+1. Delete the leftover Glofox test containers, scripts and the Playwright image (B). **You change the Glofox passwords.**
+2. You check the AWS security group in the console (G): inbound rules should be only 22 (your IP), 80 and 443. Nothing for 3200, 3201, 5435, 5436, 8099, 3001, 6379.
+3. Ask iCompaas to correct the report inconsistencies listed in section 1 before it is filed as evidence.
+
+### Phase 1: this week (about 1 day of work, seconds of downtime)
+All nginx changes go in `deploy/nginx/nginx/nginx.conf`, once, as one shared snippet so every host gets them. One gotcha: a `location` that sets its own `add_header` (we have one, `/uploads/`) drops the server-level headers, so the snippet is included there too.
+1. Add headers for all four hosts: HSTS (staged, below), Referrer-Policy, Permissions-Policy, COOP `same-origin-allow-popups`, CORP `same-site`. Skip COEP (finding 12).
+2. `server_tokens off`; hide `X-Powered-By`; set `poweredByHeader: false` in `apps/web/next.config.mjs`; drop `X-XSS-Protection`.
+3. Upgrade nginx from the end-of-life 1.27 line to a supported stable release; pin the version.
+4. ~~Add the catch-all server that refuses unknown host names and bare-IP TLS handshakes (finding 1).~~ **Done 17 Dec 2026.** Bare IP, unknown host names and the API through the IP now refuse the connection; all four real sites verified. Backup of the old config: `/home/ubuntu/nginx.conf.bak-pre-default-server` on the server.
+5. Add `limit_req` on the login and auth API paths.
+6. Rebind Postgres and PgBouncer to the private address (A), in a short maintenance window with a database backup first.
+7. Restrict SSH to your address (D). Apply OS updates and reboot (E).
+8. Review and remove the ad-hoc scripts (C). Clean up old rollback images (J).
+
+**HSTS rollout:** `max-age=300` for one day, then 1 week, then 6 months, then 1 year. Add `includeSubDomains` only after checking DNS for any other sub-domain (for example a Google Workspace `mail.` address) that is not on HTTPS. **Do not use `preload`**: it cannot be undone in practice.
+
+### Phase 2: within 30 days
+1. Email authentication (4): confirm Workspace DKIM is on, move DMARC reports to a mailbox we read, review the reports for 2-4 weeks, then DMARC `p=reject` and SPF `-all`. Move app email to an `@1herosocial.ai` sender (I).
+2. Landing-page CSP (3): nonce-based policy for the two landing apps, in report-only mode first, then enforce. Version those apps in git (F).
+3. WAF/CDN (6, and the second half of 1): after your decision below. Then restrict ports 80/443 to the CDN's address ranges and re-check Stripe, Meta and WhatsApp webhooks.
+4. Registrar hygiene (15): auto-renew, reminders, MFA on GoDaddy. Written acceptance for findings 7, 12 and 13.
+
+### Phase 3: ongoing (strategic items from the report)
+- Automated external scan every week (headers, ports, certificates) with an alert on changes; a header check in the deploy script so a regression cannot ship.
+- Domain-watch service for look-alike domains (14); add them to the ISO risk register.
+- Written patch process: OS monthly, containers on each release, nginx and Next.js tracked; record dates as ISO evidence.
+- Ask iCompaas for a re-scan once Phases 1 and 2 are done.
+
+## 5. Decisions I need from you
+
+1. **WAF/CDN choice:** Cloudflare (simplest; move the domain's name servers from GoDaddy; free or low-cost plan) or AWS CloudFront + WAF (more AWS-native, more setup and cost).
+2. **HSTS `includeSubDomains`:** OK once I confirm there is no other sub-domain on plain HTTP?
+3. **COEP:** accept the risk of not enabling it (my recommendation) and document it?
+4. **Maintenance window** for the database port change (about 5 minutes of API downtime).
+5. **Go-ahead** to start Phase 0 and Phase 1, which I would do on the server the same way as earlier deploys (backup, rollback image, verify).
+
+## 6. Evidence for the certification team
+
+For each finding keep: the change (commit link), the date, and the proof command, for example:
+
+```
+curl -sI https://1herosocial.ai/ | grep -iE "strict-transport|referrer-policy|permissions-policy|cross-origin"
+curl -sI https://1herosocial.ai/ | grep -iE "^server|x-powered-by"      # should show no version
+nc -vz 13.63.245.166 3201 5435 5436                                   # should be closed from outside
+dig +short TXT _dmarc.1herosocial.ai                                  # p=reject
+```
