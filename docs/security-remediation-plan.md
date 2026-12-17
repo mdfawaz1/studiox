@@ -48,22 +48,24 @@ The report is a **passive, external scan**. It did not log in, did not test the 
 
 | # | Issue | Why it matters | Fix |
 |---|---|---|---|
-| A | **Postgres (5436) and PgBouncer (5435) are published on every network interface** by Docker. Docker bypasses the host firewall (ufw). From the internet today they are blocked, so the AWS security group must be doing it. | One security-group mistake away from a public database. | Bind them to the server's private address (`172.31.39.8:5435:5432`), not `0.0.0.0`. The API reaches the database through that address, so `127.0.0.1` would break it. Needs a short maintenance window. |
-| B | **Leftover passwords on the server:** two stopped test containers (`glofox-api`, `glofox-idle`) hold a Glofox password in their settings, plus test scripts in `/tmp`. These came from my earlier Glofox testing. | A plaintext credential at rest. | Delete both containers, the scripts and the 3.67 GB Playwright image. **Change that Glofox password** (it was also pasted in chat). |
-| C | **Ad-hoc scripts in `/home/ubuntu`:** about 15 `.sql` files that touch lead/studio data and a `decode_session.py`. | Unreviewed access to customer data; ISO asks for controlled access. | Review, then delete or move to a restricted folder. |
+| A | ~~**Postgres (5436) and PgBouncer (5435) are published on every network interface** by Docker.~~ **Fixed 17 Dec 2026** (see note)  Docker bypasses the host firewall (ufw). From the internet today they are blocked, so the AWS security group must be doing it. | One security-group mistake away from a public database. | **What I found when checking:** the production database is a *separate machine* (`172.31.39.8`, 7,043 leads, live). These two containers were unused leftovers of an old stack: no `leads` table, 7 MB of schema, zero traffic, nothing else attached to their network. So instead of rebinding them I **stopped** them (kept, not deleted: `docker start projectx-postgres projectx-pgbouncer` undoes it). Ports 5435/5436 no longer listen. Delete them for good after a week with no issues. |
+| B | ~~**Leftover passwords on the server:**~~ **Cleaned 17 Dec 2026** (containers, scripts and the Playwright image removed; no `GL_PASS` left in any container). You still need to change the Glofox password.  two stopped test containers (`glofox-api`, `glofox-idle`) hold a Glofox password in their settings, plus test scripts in `/tmp`. These came from my earlier Glofox testing. | A plaintext credential at rest. | Delete both containers, the scripts and the 3.67 GB Playwright image. **Change that Glofox password** (it was also pasted in chat). |
+| C | ~~**Ad-hoc scripts in `/home/ubuntu`:**~~ **Archived 17 Dec 2026** into a private folder `/home/ubuntu/ops-archive-2026-12` (mode 700, files 600); delete when no longer needed.  about 15 `.sql` files that touch lead/studio data and a `decode_session.py`. | Unreviewed access to customer data; ISO asks for controlled access. | Review, then delete or move to a restricted folder. |
 | D | **SSH (port 22) is open to the whole internet.** It is key-only, root login is off, and fail2ban is running, which is good. | Needless exposure. | Allow only your office/VPN address in the AWS security group, or switch to AWS Session Manager. |
 | E | **96 pending operating-system updates.** Unattended upgrades are enabled. | Patch evidence for ISO. | Apply, reboot in a window, record the date. |
 | F | **The two landing apps run directly on the host (pm2), outside the repo and our deploy process**, in `/home/ubuntu/fs8-landing` and `/home/ubuntu/bft-taman-jurong-landing`. | No version control, no scan, no repeatable patching; this is also why finding 3 needs separate work. | Bring them into the repo and containerise them, or at minimum version them in git. |
 | G | **My AWS access cannot read the EC2 firewall (security group) rules**, so I could not verify them. | The report's port findings depend on them. | You check the console (list below) or grant read-only EC2 access. |
 | H | `X-XSS-Protection: 1; mode=block` is deprecated. | Minor. | Remove it, or set it to `0`. |
 | I | App email goes through a personal-style Gmail SMTP login, which has daily sending limits. | Reliability and brand alignment. | Move to a Workspace address now; consider a transactional provider later. |
-| J | Ten old rollback images, disk at 81%. | Hygiene. | Keep the latest two, delete the rest. |
+| J | ~~Ten old rollback images, disk at 81%.~~ **Done 17 Dec 2026:** three oldest sets removed, disk now 77% (30 GB free). | Hygiene. | Keep the latest two, delete the rest. |
+| L | **A plain-text database backup in the home folder** (`/home/ubuntu/db-backups/pre-wipe-backup.sql`, July 2026, 687 KB) was readable by every user on the server. | Personal data at rest, unencrypted. | Permissions tightened to 600/700 on 17 Dec. Still to do: encrypt it, move it off the server, or delete it if no longer needed (your call). |
+| M | **Two leftover containers from an old stack:** `projectx-postgres_replica-1` has been crash-looping since 18 Nov (41,798 restarts; it cannot copy from the empty local database), and an old `projectx-web` container from a July image. Neither is used. | Noise, wasted resources, one more thing to patch. | Stop and remove after your OK. |
 | K | ~~**`X-Forwarded-For` can be spoofed.**~~ **Fixed 17 Dec 2026.** The API takes the *first* address in that header as the visitor's IP, and nginx forwards whatever the visitor sent. Found 17 Dec by reading `httpx.ClientIP` and `nginx.conf` (not exploited). | The 10-per-minute login limit per IP can be bypassed by changing a fake address on each request; session and audit logs can record a forged IP. Per-email lockout and MFA still apply. | In nginx, overwrite the header: `proxy_set_header X-Forwarded-For $remote_addr;` in every proxied location. Step A1 of the Cloudflare runbook; independent of the CDN. |
 
 ## 4. The plan, in order
 
 ### Phase 0: today (about 1 hour, no downtime)
-1. Delete the leftover Glofox test containers, scripts and the Playwright image (B). **You change the Glofox passwords.**
+1. ~~Delete the leftover Glofox test containers, scripts and the Playwright image (B).~~ **Done 17 Dec 2026.** **You still change the Glofox passwords.**
 2. You check the AWS security group in the console (G): inbound rules should be only 22 (your IP), 80 and 443. Nothing for 3200, 3201, 5435, 5436, 8099, 3001, 6379.
 3. Ask iCompaas to correct the report inconsistencies listed in section 1 before it is filed as evidence.
 
@@ -75,9 +77,9 @@ All nginx changes go in `deploy/nginx/nginx/nginx.conf`, once, as one shared sni
 3. ~~Upgrade nginx from the end-of-life 1.27 line; pin the version.~~ **Done 17 Dec 2026:** now `nginx:1.31.11-alpine`, pinned in both compose files. Rollback image kept on the server as `nginx:rollback-1.27-alpine`.
 4. ~~Add the catch-all server that refuses unknown host names and bare-IP TLS handshakes (finding 1).~~ **Done 17 Dec 2026.** Bare IP, unknown host names and the API through the IP now refuse the connection; all four real sites verified. Backup of the old config: `/home/ubuntu/nginx.conf.bak-pre-default-server` on the server.
 5. ~~Add `limit_req` on the login and auth API paths.~~ **Done 17 Dec 2026:** 30 requests/minute per address, burst 15, on login, 2FA, recovery-code, forgot/reset/change password, step-up and archive recovery. Verified: burst gets 429, normal paths never limited.
-6. Rebind Postgres and PgBouncer to the private address (A), in a short maintenance window with a database backup first.
+6. ~~Rebind Postgres and PgBouncer (A).~~ **Done differently on 17 Dec 2026:** they were unused, so they were stopped (no maintenance window needed).
 7. Restrict SSH to your address (D). Apply OS updates and reboot (E).
-8. Review and remove the ad-hoc scripts (C). Clean up old rollback images (J).
+8. ~~Review and remove the ad-hoc scripts (C). Clean up old rollback images (J).~~ **Done 17 Dec 2026.**
 
 **HSTS rollout:** `max-age=300` for one day, then 1 week, then 6 months, then 1 year. Add `includeSubDomains` only after checking DNS for any other sub-domain (for example a Google Workspace `mail.` address) that is not on HTTPS. **Do not use `preload`**: it cannot be undone in practice.
 
@@ -125,6 +127,10 @@ dig +short TXT _dmarc.1herosocial.ai                                  # p=reject
 | 17 Dec 2026 | nginx rate limit on credential endpoints (finding 13, login advice) | 40-request burst: first ~20 pass, rest get 429; normal API path never limited; real POST still reaches the API |
 
 | 17 Dec 2026 | CSP stage 1 on the main site (finding 3): stricter `'strict-dynamic'` policy shipped as **report-only** beside the unchanged enforced one; `frame-ancestors 'none'` added | Local production build: 8 public pages, 0 violations; browser test: Stripe and Tag Manager still load, inline/nonce-less scripts blocked; live site: 0 violations |
+
+| 17 Dec 2026 | Cloudflare take-over of DNS: all four `.ai` registry servers list Cloudflare's name servers; public resolvers (Google, Cloudflare, Quad9) return identical answers for all 14 records, mail records included; sites 200; everything still DNS-only (no proxy yet) | dig against registry and resolvers; site checks |
+| 17 Dec 2026 | nginx trusts Cloudflare's address ranges for the real visitor IP (`CF-Connecting-IP`), ignored for everyone else (runbook A2) | Throwaway test: trusted caller believed, untrusted ignored; live sites 200 |
+| 17 Dec 2026 | Server hygiene: unused DB containers stopped (A), Glofox test leftovers removed (B), old scripts archived (C), old rollback images pruned (J), plain-text backup file locked to 600 (L) | Listeners checked (5435/5436 gone); `GL_PASS` search: 0; production health, Glofox sync and API logs clean afterwards |
 
 **CSP rollout (finding 3), remaining stages:**
 1. *Now:* main site runs both policies. Watch `docker logs projectx-web-1 | grep "\[csp-report\]"` for a few days of real use, including logged-in admin pages and the Stripe payment page.
