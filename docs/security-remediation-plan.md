@@ -1,6 +1,7 @@
 # Security remediation plan
 
 **Source:** iCompaas "Security Infrastructure Assessment", ref `PSR-1HE-a2a5ded6`, dated 11 Dec 2026 (111 pages, 15 findings: 7 High, 6 Medium, 2 Informational).
+**Detailed steps to hide the server behind Cloudflare:** see `docs/cloudflare-cutover-runbook.md`.
 **Prepared:** 17 Dec 2026, after checking each finding against the live server, live DNS and our code. Nothing in this plan has been changed yet.
 
 ## 1. How to read the report
@@ -57,6 +58,7 @@ The report is a **passive, external scan**. It did not log in, did not test the 
 | H | `X-XSS-Protection: 1; mode=block` is deprecated. | Minor. | Remove it, or set it to `0`. |
 | I | App email goes through a personal-style Gmail SMTP login, which has daily sending limits. | Reliability and brand alignment. | Move to a Workspace address now; consider a transactional provider later. |
 | J | Ten old rollback images, disk at 81%. | Hygiene. | Keep the latest two, delete the rest. |
+| K | **`X-Forwarded-For` can be spoofed.** The API takes the *first* address in that header as the visitor's IP, and nginx forwards whatever the visitor sent. Found 17 Dec by reading `httpx.ClientIP` and `nginx.conf` (not exploited). | The 10-per-minute login limit per IP can be bypassed by changing a fake address on each request; session and audit logs can record a forged IP. Per-email lockout and MFA still apply. | In nginx, overwrite the header: `proxy_set_header X-Forwarded-For $remote_addr;` in every proxied location. Step A1 of the Cloudflare runbook; independent of the CDN. |
 
 ## 4. The plan, in order
 
@@ -67,6 +69,7 @@ The report is a **passive, external scan**. It did not log in, did not test the 
 
 ### Phase 1: this week (about 1 day of work, seconds of downtime)
 All nginx changes go in `deploy/nginx/nginx/nginx.conf`, once, as one shared snippet so every host gets them. One gotcha: a `location` that sets its own `add_header` (we have one, `/uploads/`) drops the server-level headers, so the snippet is included there too.
+0. Fix `X-Forwarded-For` spoofing (K).
 1. Add headers for all four hosts: HSTS (staged, below), Referrer-Policy, Permissions-Policy, COOP `same-origin-allow-popups`, CORP `same-site`. Skip COEP (finding 12).
 2. `server_tokens off`; hide `X-Powered-By`; set `poweredByHeader: false` in `apps/web/next.config.mjs`; drop `X-XSS-Protection`.
 3. Upgrade nginx from the end-of-life 1.27 line to a supported stable release; pin the version.
