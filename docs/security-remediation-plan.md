@@ -72,9 +72,9 @@ All nginx changes go in `deploy/nginx/nginx/nginx.conf`, once, as one shared sni
 0. ~~Fix `X-Forwarded-For` spoofing (K).~~ **Done 17 Dec 2026.** nginx now overwrites the header with the real connection address in every proxied location; proven with a before/after test.
 1. ~~Add headers for all four hosts~~ **Done 17 Dec 2026** (verified on all four): HSTS at `max-age=300` (stage 1 of the rollout below), Referrer-Policy, Permissions-Policy, COOP `same-origin-allow-popups`, CORP `same-site` (images and uploads stay `cross-origin` because our emails embed the logo). COEP deliberately skipped (finding 12).
 2. ~~`server_tokens off`; hide `X-Powered-By`~~ **Done 17 Dec 2026** (the `Server` header no longer shows a version; `X-Powered-By` is removed at nginx for all hosts). Still to do: `poweredByHeader: false` in `apps/web/next.config.mjs` (cosmetic, nginx already hides it) and drop `X-XSS-Protection`.
-3. Upgrade nginx from the end-of-life 1.27 line to a supported stable release; pin the version.
+3. ~~Upgrade nginx from the end-of-life 1.27 line; pin the version.~~ **Done 17 Dec 2026:** now `nginx:1.31.11-alpine`, pinned in both compose files. Rollback image kept on the server as `nginx:rollback-1.27-alpine`.
 4. ~~Add the catch-all server that refuses unknown host names and bare-IP TLS handshakes (finding 1).~~ **Done 17 Dec 2026.** Bare IP, unknown host names and the API through the IP now refuse the connection; all four real sites verified. Backup of the old config: `/home/ubuntu/nginx.conf.bak-pre-default-server` on the server.
-5. Add `limit_req` on the login and auth API paths.
+5. ~~Add `limit_req` on the login and auth API paths.~~ **Done 17 Dec 2026:** 30 requests/minute per address, burst 15, on login, 2FA, recovery-code, forgot/reset/change password, step-up and archive recovery. Verified: burst gets 429, normal paths never limited.
 6. Rebind Postgres and PgBouncer to the private address (A), in a short maintenance window with a database backup first.
 7. Restrict SSH to your address (D). Apply OS updates and reboot (E).
 8. Review and remove the ad-hoc scripts (C). Clean up old rollback images (J).
@@ -120,6 +120,9 @@ dig +short TXT _dmarc.1herosocial.ai                                  # p=reject
 | 17 Dec 2026 | `X-Forwarded-For` overwritten with the real address (extra issue K) | Throwaway before/after test: fake `6.6.6.6` reached the backend before, not after |
 | 17 Dec 2026 | HSTS (300 s), Referrer-Policy, Permissions-Policy, COOP, CORP; `server_tokens off`; `X-Powered-By` hidden (findings 2, 5 part, 8-11) | `curl -I` on all four hosts; browser load of 5 pages with no new errors; image exception checked |
 | 17 Dec 2026 | Cloudflare DNS prepared (14 records imported, all DNS-only); name servers changed at GoDaddy, waiting for the registry | Cloudflare answers identical to GoDaddy for every record type |
+
+| 17 Dec 2026 | nginx upgraded from the end-of-life 1.27 to 1.31.11 and pinned (finding 5, rest) | New image tested against the live config first; all sites, headers, certificates and TLS 1.2/1.3-only checked after |
+| 17 Dec 2026 | nginx rate limit on credential endpoints (finding 13, login advice) | 40-request burst: first ~20 pass, rest get 429; normal API path never limited; real POST still reaches the API |
 
 **Next HSTS stages** (each one only after a quiet day): `max-age=86400` → `604800` → `15552000` (6 months) → `31536000`. Add `includeSubDomains` only after checking DNS for any other sub-domain on plain HTTP. No `preload` for now.
 
