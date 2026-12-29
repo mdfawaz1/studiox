@@ -6,6 +6,8 @@ const configDir = path.dirname(fileURLToPath(import.meta.url));
 /** @type {import('next).NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Don't announce the framework in an X-Powered-By header.
+  poweredByHeader: false,
   devIndicators: false,
 
   // Standalone output: Next.js writes a self-contained server + minimal
@@ -72,10 +74,6 @@ const nextConfig = {
           {
             key: 'X-Frame-Options',
             value: 'DENY',
-          },
-          {
-            key: 'X-XSS-Protection',
-            value: '1; mode=block',
           },
         ],
       },

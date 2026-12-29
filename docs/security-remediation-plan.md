@@ -136,6 +136,8 @@ dig +short TXT _dmarc.1herosocial.ai                                  # p=reject
 | 29 Dec 2026 | Certificate renewal tested (nginx stops briefly for each) | `certbot renew --dry-run`: all 3 certificates succeeded; sites 200 afterwards |
 | 29 Dec 2026 | **Correction:** CSP violation reports are not being collected. nginx sends `/api/csp-report` to the Go API, which returns 404. The empty log does not show there are no violations | Test POST returned 404; no `csp-report` lines in the web log |
 | 29 Dec 2026 | nginx now sends `/api/csp-report` to the web app, with its own rate limit and a 32 KB cap. Collection of violation reports starts today | Test POST returned 204 and appears in the web log; 40 KB POST got 413; sites 200. Server backup: `/home/ubuntu/nginx.conf.bak-pre-csp-route` |
+| 29 Dec 2026 | Stopped the old `projectx-postgres_replica-1` (automatic restart turned off) and `projectx-web` containers (extra issue M) | Sites 200 afterwards; neither container deleted |
+| 29 Dec 2026 | **In code only, not deployed:** Next.js 15.5.31, unused `mammoth` removed, `protobufjs` override, `X-XSS-Protection` removed, `poweredByHeader: false` | Local web build passes; `pnpm audit --prod` clean |
 
 **CSP rollout (finding 3), remaining stages:**
 1. *Now (collecting since 29 Dec):* main site runs both policies. Watch `docker logs projectx-web-1 | grep "\[csp-report\]"` for a few days of real use, including logged-in admin pages and the Stripe payment page.
