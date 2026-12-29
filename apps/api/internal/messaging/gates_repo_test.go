@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/projectx/api/internal/studios"
 )
 
 // TestTodayAISpendUSDCents_ReflectsRealUsageLogs covers task 6.3's data
@@ -96,7 +98,7 @@ func TestCheckReplyGates_DailyReplyCapBlocks(t *testing.T) {
 		}
 	})
 
-	w := &AIWorker{msgRepo: repo}
+	w := &AIWorker{msgRepo: repo, studiosRepo: studios.NewRepo(pool, nil)}
 	conv := &Conversation{ID: conversationID, StudioID: studioID}
 	reason := w.checkReplyGates(ctx, studioID, conv, nil, []Message{{SentAt: time.Now()}})
 	if reason != "daily_reply_cap_exceeded" {
@@ -109,9 +111,9 @@ func TestCheckReplyGates_DailyReplyCapBlocks(t *testing.T) {
 // migration's default) never blocks regardless of time, and enabled with
 // a window that excludes right now blocks with "outside_ai_active_hours".
 func TestCheckReplyGates_AIActiveHours(t *testing.T) {
-	repo, _, studioID, conversationID := setupPendingRepliesTest(t)
+	repo, pool, studioID, conversationID := setupPendingRepliesTest(t)
 	ctx := context.Background()
-	w := &AIWorker{msgRepo: repo}
+	w := &AIWorker{msgRepo: repo, studiosRepo: studios.NewRepo(pool, nil)}
 	conv := &Conversation{ID: conversationID, StudioID: studioID}
 	history := []Message{{SentAt: time.Now().Add(-time.Hour)}}
 

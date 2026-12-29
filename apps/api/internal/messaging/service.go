@@ -3114,6 +3114,7 @@ func (s *Service) buildPlanCheckoutBody(ctx context.Context, tx pgx.Tx, studioID
 }
 
 func (s *Service) processInboundLeadAutomation(ctx context.Context, tx pgx.Tx, studioID uuid.UUID, conv *Conversation, stored *Message, body string) error {
+	ctx = context.WithValue(ctx, inboundTxKey{}, tx)
 	if conv.LeadID == nil || stored == nil {
 		return nil
 	}

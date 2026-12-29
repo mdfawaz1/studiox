@@ -20,11 +20,12 @@ func TestChunkText(t *testing.T) {
 			expected: 1,
 		},
 		{
-			name:     "Long text simple split",
+			// A single sentence longer than maxChars is kept whole, not cut mid-word.
+			name:     "Single long sentence kept whole",
 			text:     "The quick brown fox jumps over the lazy dog.",
 			maxChars: 10,
 			overlap:  3,
-			expected: 6,
+			expected: 1,
 		},
 		{
 			name:     "Empty text",

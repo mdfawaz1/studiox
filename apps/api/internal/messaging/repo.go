@@ -86,7 +86,7 @@ func (r *Repo) CreateChannel(ctx context.Context, in CreateChannelInput) (*Chann
 
 func (r *Repo) ListChannels(ctx context.Context, studioID uuid.UUID) ([]ChannelAccount, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT id, kind, bsp, external_id, parent_id, display_handle,
+		SELECT id, kind, bsp, external_id, COALESCE(parent_id, ''), display_handle,
 		       status, last_error, connected_at, disconnected_at, created_at, updated_at
 		FROM channel_accounts
 		WHERE studio_id = $1 AND status != 'disconnected'
@@ -126,7 +126,7 @@ func (r *Repo) GetChannelKind(ctx context.Context, studioID, id uuid.UUID) (Chan
 
 func (r *Repo) GetChannelByID(ctx context.Context, studioID, id uuid.UUID) (*ChannelAccount, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, studio_id, kind, bsp, external_id, parent_id, display_handle,
+		SELECT id, studio_id, kind, bsp, external_id, COALESCE(parent_id, ''), display_handle,
 		       access_token_enc, status, last_error, connected_at, disconnected_at,
 		       created_at, updated_at
 		FROM channel_accounts
@@ -139,7 +139,7 @@ func (r *Repo) GetChannelByID(ctx context.Context, studioID, id uuid.UUID) (*Cha
 // channel + decrypted token.
 func (r *Repo) GetChannelByExternalID(ctx context.Context, kind ChannelKind, externalID string) (*ChannelAccount, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, studio_id, kind, bsp, external_id, parent_id, display_handle,
+		SELECT id, studio_id, kind, bsp, external_id, COALESCE(parent_id, ''), display_handle,
 		       access_token_enc, status, last_error, connected_at, disconnected_at,
 		       created_at, updated_at
 		FROM channel_accounts
@@ -154,7 +154,7 @@ func (r *Repo) GetChannelByExternalID(ctx context.Context, kind ChannelKind, ext
 // for a studio. The inbox uses this to start a new conversation from the UI.
 func (r *Repo) GetActiveChannelByStudio(ctx context.Context, studioID uuid.UUID) (*ChannelAccount, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, studio_id, kind, bsp, external_id, parent_id, display_handle,
+		SELECT id, studio_id, kind, bsp, external_id, COALESCE(parent_id, ''), display_handle,
 		       access_token_enc, status, last_error, connected_at, disconnected_at,
 		       created_at, updated_at
 		FROM channel_accounts
@@ -169,7 +169,7 @@ func (r *Repo) GetActiveChannelByStudio(ctx context.Context, studioID uuid.UUID)
 // of a specific kind for a studio. Used by the outbound worker as a fallback.
 func (r *Repo) GetActiveChannelByKind(ctx context.Context, studioID uuid.UUID, kind ChannelKind) (*ChannelAccount, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, studio_id, kind, bsp, external_id, parent_id, display_handle,
+		SELECT id, studio_id, kind, bsp, external_id, COALESCE(parent_id, ''), display_handle,
 		       access_token_enc, status, last_error, connected_at, disconnected_at,
 		       created_at, updated_at
 		FROM channel_accounts
@@ -187,7 +187,7 @@ func (r *Repo) GetActiveChannelByKind(ctx context.Context, studioID uuid.UUID, k
 // that is, for all practical purposes, the right one to attach history to.
 func (r *Repo) GetMostRecentChannelByKind(ctx context.Context, studioID uuid.UUID, kind ChannelKind) (*ChannelAccount, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT id, studio_id, kind, bsp, external_id, parent_id, display_handle,
+		SELECT id, studio_id, kind, bsp, external_id, COALESCE(parent_id, ''), display_handle,
 		       access_token_enc, status, last_error, connected_at, disconnected_at,
 		       created_at, updated_at
 		FROM channel_accounts
@@ -275,7 +275,7 @@ func (r *Repo) UpdateChannel(ctx context.Context, in UpdateChannelInput) (*Chann
 			SET external_id = $3, parent_id = $4, display_handle = $5,
 			    access_token_enc = $6, status = 'active', last_error = '', updated_at = now()
 			WHERE studio_id = $1 AND id = $2
-			RETURNING id, studio_id, kind, bsp, external_id, parent_id, display_handle, status, last_error, connected_at, disconnected_at, created_at, updated_at
+			RETURNING id, studio_id, kind, bsp, external_id, COALESCE(parent_id, ''), display_handle, status, last_error, connected_at, disconnected_at, created_at, updated_at
 		`, in.StudioID, in.ID, in.ExternalID, in.ParentID, in.DisplayHandle, enc)
 	} else {
 		row = r.pool.QueryRow(ctx, `
@@ -283,7 +283,7 @@ func (r *Repo) UpdateChannel(ctx context.Context, in UpdateChannelInput) (*Chann
 			SET external_id = $3, parent_id = $4, display_handle = $5,
 			    status = 'active', last_error = '', updated_at = now()
 			WHERE studio_id = $1 AND id = $2
-			RETURNING id, studio_id, kind, bsp, external_id, parent_id, display_handle, status, last_error, connected_at, disconnected_at, created_at, updated_at
+			RETURNING id, studio_id, kind, bsp, external_id, COALESCE(parent_id, ''), display_handle, status, last_error, connected_at, disconnected_at, created_at, updated_at
 		`, in.StudioID, in.ID, in.ExternalID, in.ParentID, in.DisplayHandle)
 	}
 
@@ -942,12 +942,21 @@ func (r *Repo) SetConversationAIEnabled(ctx context.Context, studioID, convID uu
 // ai_enabled so the AI worker (which checks ai_enabled first) goes silent on
 // this thread until a staff member resolves the escalation.
 func (r *Repo) EscalateConversation(ctx context.Context, studioID, convID uuid.UUID, reason string) error {
-	_, err := r.pool.Exec(ctx, `
+	// Inbound handling escalates while its own transaction already holds this conversation's row.
+	// Updating it from a second pool connection would wait on that transaction forever.
+	exec := r.pool.Exec
+	if tx, ok := ctx.Value(inboundTxKey{}).(pgx.Tx); ok {
+		exec = tx.Exec
+	}
+	_, err := exec(ctx, `
 		UPDATE conversations SET escalated_at = now(), escalated_reason = $3, ai_enabled = false, updated_at = now()
 		WHERE studio_id = $1 AND id = $2
 	`, studioID, convID, reason)
 	return err
 }
+
+// inboundTxKey carries the inbound-message transaction down to EscalateConversation.
+type inboundTxKey struct{}
 
 // ResolveConversationEscalation clears an escalation and restores AI
 // auto-reply, moving the conversation back into the regular Inbox list. Also

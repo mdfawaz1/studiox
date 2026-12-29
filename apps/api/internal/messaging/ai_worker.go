@@ -559,13 +559,8 @@ func (w *AIWorker) handleMessage(ctx context.Context, studioID uuid.UUID, messag
 		}
 	}
 
-	// AI auto-reply is off for this conversation — studio user hasn't enabled it yet.
-	if !conv.AIEnabled {
-		w.log.Info("ai worker: ai_enabled=false — no reply sent", "conversation", conv.ID)
-		return nil
-	}
-
-	// Do Not Disturb: either the lead/conversation already opted in to DND
+	// Do Not Disturb (checked before the AI on/off switch, so an opt-out is recorded even when staff
+	// are handling the conversation): either the lead/conversation already opted in to DND
 	// (manually, or from a previous "stop"), or this message is itself an
 	// opt-out keyword. Either way: enable DND, cancel every pending scheduled
 	// message for this conversation, and never send a reply. Pipeline status
@@ -586,6 +581,12 @@ func (w *AIWorker) handleMessage(ctx context.Context, studioID uuid.UUID, messag
 			w.log.Error("dnd: failed to cancel pending jobs", "conversation", conv.ID, "err", err)
 		}
 		w.log.Info("ai worker: dnd active — no reply sent", "conversation", conv.ID, "lead_id", conv.LeadID)
+		return nil
+	}
+
+	// AI auto-reply is off for this conversation — studio user hasn't enabled it yet.
+	if !conv.AIEnabled {
+		w.log.Info("ai worker: ai_enabled=false — no reply sent", "conversation", conv.ID)
 		return nil
 	}
 

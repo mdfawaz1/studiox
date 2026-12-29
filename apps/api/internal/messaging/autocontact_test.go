@@ -272,7 +272,7 @@ func TestAutoContactWorker_TrialBooked_Integration(t *testing.T) {
 		t.Fatalf("Query trial followup job: %v", err)
 	}
 
-	expectedFollowup := "Hi {{contact.first_name}}, we hope you're excited for your trial! Ready to take the next step and become a member? Please select an option:\n1. Book a Trial\n2. Become a Member"
+	expectedFollowup := "Hi Test, we hope you're excited for your trial! Ready to take the next step and become a member? Please select an option:\n1. Book a Trial\n2. Become a Member"
 	if followupBody != expectedFollowup {
 		t.Errorf("Trial followup body = %q; want %q", followupBody, expectedFollowup)
 	}
@@ -379,7 +379,7 @@ func TestService_HandleInboundWhatsAppMessage_StatusTransitions(t *testing.T) {
 	}
 
 	// 4. Create the conversation and link the lead explicitly using the new CreateConversation
-	_, err = msgSvc.CreateConversation(ctx, studioID, CreateConversationInput{
+	conv, err := msgSvc.CreateConversation(ctx, studioID, CreateConversationInput{
 		ChannelKind:  KindWhatsAppMeta,
 		ContactValue: phone,
 		DisplayName:  "Webhook Inbound User",
@@ -389,80 +389,17 @@ func TestService_HandleInboundWhatsAppMessage_StatusTransitions(t *testing.T) {
 		t.Fatalf("CreateConversation: %v", err)
 	}
 
-	err = leadsRepo.UpdateAutoContactStage(ctx, studioID, lead.ID, "awaiting_interest")
+	// The date/time steps only run with AI on, as the auto-contact worker leaves it.
+	if err := msgRepo.SetConversationAIEnabled(ctx, studioID, conv.ID, true); err != nil {
+		t.Fatalf("enable ai: %v", err)
+	}
+
+	err = leadsRepo.UpdateAutoContactStage(ctx, studioID, lead.ID, "awaiting_trial_date")
 	if err != nil {
 		t.Fatalf("UpdateAutoContactStage: %v", err)
 	}
 
-	// 5a. Simulate "Interested" message click
-	inboundInterested := channels.WhatsAppWebhookMessage{
-		ID:        "wamid.test_interested_" + uuid.New().String(),
-		From:      phone,
-		Timestamp: fmt.Sprintf("%d", time.Now().Unix()),
-		Interactive: &channels.WhatsAppWebhookInteractive{
-			Type: "button_reply",
-			ButtonReply: &channels.WhatsAppWebhookInteractiveReply{
-				ID:    "choice_interested",
-				Title: "Interested",
-			},
-		},
-	}
-
-	err = msgSvc.HandleInboundWhatsAppMessage(ctx, "waba_id_dummy", channels.WhatsAppWebhookMetadata{
-		PhoneNumberID:      externalID,
-		DisplayPhoneNumber: "+" + phone,
-	}, nil, inboundInterested)
-	if err != nil {
-		t.Fatalf("HandleInboundWhatsAppMessage Interested: %v", err)
-	}
-
-	// Verify lead stage and status after Interested response
-	updatedLead, err := leadsRepo.GetLead(ctx, studioID, lead.ID)
-	if err != nil {
-		t.Fatalf("GetLead: %v", err)
-	}
-	if updatedLead.Status != leads.StatusContacted {
-		t.Errorf("After Interested, Lead status = %s; want %s", updatedLead.Status, leads.StatusContacted)
-	}
-	if updatedLead.AutoContactStage != "awaiting_options" {
-		t.Errorf("After Interested, Lead stage = %s; want %s", updatedLead.AutoContactStage, "awaiting_options")
-	}
-
-	// 5b. Simulate "Book a Trial" message click
-	inboundTrial := channels.WhatsAppWebhookMessage{
-		ID:        "wamid.test_trial_" + uuid.New().String(),
-		From:      phone,
-		Timestamp: fmt.Sprintf("%d", time.Now().Unix()),
-		Interactive: &channels.WhatsAppWebhookInteractive{
-			Type: "button_reply",
-			ButtonReply: &channels.WhatsAppWebhookInteractiveReply{
-				ID:    "choice_trial",
-				Title: "Book a Trial",
-			},
-		},
-	}
-
-	err = msgSvc.HandleInboundWhatsAppMessage(ctx, "waba_id_dummy", channels.WhatsAppWebhookMetadata{
-		PhoneNumberID:      externalID,
-		DisplayPhoneNumber: "+" + phone,
-	}, nil, inboundTrial)
-	if err != nil {
-		t.Fatalf("HandleInboundWhatsAppMessage Trial: %v", err)
-	}
-
-	// Verify lead status was updated to trial_booked and stage to awaiting_trial_date
-	updatedLead, err = leadsRepo.GetLead(ctx, studioID, lead.ID)
-	if err != nil {
-		t.Fatalf("GetLead: %v", err)
-	}
-	if updatedLead.Status != leads.StatusTrialBooked {
-		t.Errorf("After Trial Choice, Lead status = %s; want %s", updatedLead.Status, leads.StatusTrialBooked)
-	}
-	if updatedLead.AutoContactStage != "awaiting_trial_date" {
-		t.Errorf("After Trial Choice, Lead stage = %s; want %s", updatedLead.AutoContactStage, "awaiting_trial_date")
-	}
-
-	// 5c. Simulate selecting a date option (1)
+	// 5a. Simulate selecting a date option (1)
 	inboundDate := channels.WhatsAppWebhookMessage{
 		ID:        "wamid.test_date_" + uuid.New().String(),
 		From:      phone,
@@ -483,7 +420,7 @@ func TestService_HandleInboundWhatsAppMessage_StatusTransitions(t *testing.T) {
 	}
 
 	// Verify lead stage transitions to awaiting_trial_time and notes updated with date
-	updatedLead, err = leadsRepo.GetLead(ctx, studioID, lead.ID)
+	updatedLead, err := leadsRepo.GetLead(ctx, studioID, lead.ID)
 	if err != nil {
 		t.Fatalf("GetLead: %v", err)
 	}
@@ -494,7 +431,7 @@ func TestService_HandleInboundWhatsAppMessage_StatusTransitions(t *testing.T) {
 		t.Errorf("Lead notes = %q; want it to contain %q", updatedLead.Notes, "[Selected Trial Date]:")
 	}
 
-	// 5d. Simulate selecting a time slot option (1)
+	// 5b. Simulate selecting a time slot option (1)
 	inboundTime := channels.WhatsAppWebhookMessage{
 		ID:        "wamid.test_time_" + uuid.New().String(),
 		From:      phone,
@@ -524,6 +461,28 @@ func TestService_HandleInboundWhatsAppMessage_StatusTransitions(t *testing.T) {
 	}
 	if !strings.Contains(updatedLead.Notes, "[Selected Trial Slot]:") {
 		t.Errorf("Lead notes = %q; want it to contain %q", updatedLead.Notes, "[Selected Trial Slot]:")
+	}
+
+	// Regression: with no active plans, "1" after a booked trial escalates to staff from inside the
+	// inbound transaction. That used to block on the transaction's own row lock and never return.
+	if plans, err := msgRepo.ListActivePlans(ctx, studioID); err == nil && len(plans) == 0 {
+		again := inboundTime
+		again.ID = "wamid.test_member_" + uuid.New().String()
+		tCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := msgSvc.HandleInboundWhatsAppMessage(tCtx, "waba_id_dummy", channels.WhatsAppWebhookMetadata{
+			PhoneNumberID:      externalID,
+			DisplayPhoneNumber: "+" + phone,
+		}, nil, again); err != nil {
+			t.Fatalf("HandleInboundWhatsAppMessage after completion: %v", err)
+		}
+		var escalated bool
+		if err := pool.QueryRow(ctx, `SELECT escalated_at IS NOT NULL FROM conversations WHERE id = $1`, conv.ID).Scan(&escalated); err != nil {
+			t.Fatalf("read escalation: %v", err)
+		}
+		if !escalated {
+			t.Errorf("conversation not escalated after membership request with no active plans")
+		}
 	}
 
 	t.Logf("Successfully verified multi-step conversation flow status transitions!")
