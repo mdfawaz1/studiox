@@ -132,11 +132,16 @@ dig +short TXT _dmarc.1herosocial.ai                                  # p=reject
 | 17 Dec 2026 | nginx trusts Cloudflare's address ranges for the real visitor IP (`CF-Connecting-IP`), ignored for everyone else (runbook A2) | Throwaway test: trusted caller believed, untrusted ignored; live sites 200 |
 | 17 Dec 2026 | Server hygiene: unused DB containers stopped (A), Glofox test leftovers removed (B), old scripts archived (C), old rollback images pruned (J), plain-text backup file locked to 600 (L) | Listeners checked (5435/5436 gone); `GL_PASS` search: 0; production health, Glofox sync and API logs clean afterwards |
 
+| 29 Dec 2026 | HSTS raised to 1 day (`max-age=86400`) (finding 2) | `nginx -t`, reload, header checked on all four hosts. Server backup: `/home/ubuntu/nginx.conf.bak-pre-hsts-1d` |
+| 29 Dec 2026 | Certificate renewal tested (nginx stops briefly for each) | `certbot renew --dry-run`: all 3 certificates succeeded; sites 200 afterwards |
+| 29 Dec 2026 | **Correction:** CSP violation reports are not being collected. nginx sends `/api/csp-report` to the Go API, which returns 404. The empty log does not show there are no violations | Test POST returned 404; no `csp-report` lines in the web log |
+| 29 Dec 2026 | nginx now sends `/api/csp-report` to the web app, with its own rate limit and a 32 KB cap. Collection of violation reports starts today | Test POST returned 204 and appears in the web log; 40 KB POST got 413; sites 200. Server backup: `/home/ubuntu/nginx.conf.bak-pre-csp-route` |
+
 **CSP rollout (finding 3), remaining stages:**
-1. *Now:* main site runs both policies. Watch `docker logs projectx-web-1 | grep "\[csp-report\]"` for a few days of real use, including logged-in admin pages and the Stripe payment page.
+1. *Now (collecting since 29 Dec):* main site runs both policies. Watch `docker logs projectx-web-1 | grep "\[csp-report\]"` for a few days of real use, including logged-in admin pages and the Stripe payment page.
 2. *If the log stays empty:* move `'strict-dynamic'` into the enforced policy in `apps/web/src/middleware.ts` and drop the report-only header.
 3. *Studio landing pages* (`/home/ubuntu/fs8-landing`, `/home/ubuntu/bft-taman-jurong-landing`): separate apps that currently allow `'unsafe-inline'`. Same approach: nonce plus `'strict-dynamic'`, report-only first. Also fix their blocked Meta script while there.
 
-**Next HSTS stages** (each one only after a quiet day): `max-age=86400` → `604800` → `15552000` (6 months) → `31536000`. Add `includeSubDomains` only after checking DNS for any other sub-domain on plain HTTP. No `preload` for now.
+**Next HSTS stages** (each one only after a quiet day): ~~`max-age=86400`~~ (live 29 Dec) → `604800` → `15552000` (6 months) → `31536000`. Add `includeSubDomains` only after checking DNS for any other sub-domain on plain HTTP. No `preload` for now.
 
 **Noted, not part of the report:** the FS8 landing page's own CSP blocks a Meta tracking script (`meta-capi-param-builder-clientjs` from jsdelivr/unpkg). That is a marketing-tracking issue in that app's CSP, unrelated to these changes.
