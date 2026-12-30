@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
-	"os"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5/middleware"
@@ -115,6 +117,10 @@ func RequestID(next http.Handler) http.Handler {
 func AccessLog(base *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			start := time.Now()
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			next.ServeHTTP(ww, r)
@@ -147,52 +153,169 @@ func Recoverer(base *slog.Logger) func(http.Handler) http.Handler {
 
 // DecodeJSON decodes a request body, returning false (and writing a 400) on failure.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	// Read the body so we can log it if decoding fails.
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "bad_json", "invalid request body")
 		return false
 	}
-	// Log the incoming body (always) to help capture problematic payloads
-	// quickly during debugging. This is intentionally verbose but temporary.
-	logger.FromCtx(r.Context(), slog.Default()).Info("incoming_json_body",
-		"method", r.Method,
-		"path", r.URL.Path,
-		"content_type", r.Header.Get("Content-Type"),
-		"body", string(body),
-	)
 
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		// Log the raw body to help debug mismatched JSON shapes.
-		// Use the default logger as a safe non-nil base so we don't panic.
-		os.WriteFile("bad_json.log", []byte(err.Error() + "\n" + string(body)), 0644)
-		logger.FromCtx(r.Context(), slog.Default()).Info("bad_json_body", "error", err.Error(), "body", string(body))
+		logger.FromCtx(r.Context(), slog.Default()).Warn("bad_json_body",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"error", err.Error(),
+		)
 		WriteError(w, http.StatusBadRequest, "bad_json", "invalid request body")
 		return false
 	}
 	return true
 }
 
-// ClientIP extracts the best-effort client IP from common proxy headers.
+// ClientIP extracts the best-effort client IP from common proxy headers,
+// normalized to a clean address — strips a ":port" suffix (present on
+// r.RemoteAddr) and collapses an IPv4-mapped IPv6 form like
+// "::ffff:100.122.229.3" down to "100.122.229.3", instead of showing that
+// raw, confusing form on a sessions list (platform-security-hardening
+// task 1.5's sessionRes.IP).
 func ClientIP(r *http.Request) string {
+	return normalizeIP(rawClientIP(r))
+}
+
+func rawClientIP(r *http.Request) string {
 	if v := r.Header.Get("X-Forwarded-For"); v != "" {
 		// First IP in the list is the original client.
 		for i := 0; i < len(v); i++ {
 			if v[i] == ',' {
-				return v[:i]
+				return strings.TrimSpace(v[:i])
 			}
 		}
-		return v
+		return strings.TrimSpace(v)
 	}
 	if v := r.Header.Get("X-Real-IP"); v != "" {
-		return v
+		return strings.TrimSpace(v)
 	}
 	return r.RemoteAddr
+}
+
+func normalizeIP(raw string) string {
+	// r.RemoteAddr (and occasionally a proxy header) is "host:port" —
+	// strip the port if present. A bare IPv6 address without brackets
+	// makes SplitHostPort fail (ambiguous), which is fine: raw is left
+	// untouched and ParseIP below handles it directly.
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	ip := net.ParseIP(raw)
+	if ip == nil {
+		return raw
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	return ip.String()
 }
 
 // ContextWithTimeout returns a derived context capped at 30s for handlers.
 func ContextWithTimeout(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(parent, 30*time.Second)
+}
+
+// SecurityHeaders adds standard security headers to every response.
+func SecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// IP-based Rate Limiter (Token Bucket algorithm).
+// Limits to 10k requests per minute per IP.
+type clientLimiter struct {
+	tokens    float64
+	lastCheck time.Time
+}
+
+var (
+	limiters     = make(map[string]*clientLimiter)
+	authLimiters = make(map[string]*clientLimiter)
+	mu           sync.Mutex
+)
+
+// AuthRateLimiter applies a strict 10 requests/minute limit — for login/password endpoints.
+func AuthRateLimiter(next http.Handler) http.Handler {
+	const (
+		ratePerSecond = 10.0 / 60.0
+		maxTokens     = 10.0
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := ClientIP(r)
+		mu.Lock()
+		client, exists := authLimiters[ip]
+		now := time.Now()
+		if !exists {
+			client = &clientLimiter{tokens: maxTokens, lastCheck: now}
+			authLimiters[ip] = client
+		} else {
+			elapsed := now.Sub(client.lastCheck).Seconds()
+			client.tokens += elapsed * ratePerSecond
+			if client.tokens > maxTokens {
+				client.tokens = maxTokens
+			}
+			client.lastCheck = now
+		}
+		if client.tokens >= 1.0 {
+			client.tokens -= 1.0
+			mu.Unlock()
+			next.ServeHTTP(w, r)
+		} else {
+			mu.Unlock()
+			WriteError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "too many attempts, please wait before trying again")
+		}
+	})
+}
+
+// RateLimiter limits requests per client IP to a specified rate.
+func RateLimiter(next http.Handler) http.Handler {
+	const (
+		ratePerSecond = 10000.0 / 60.0 // ~166.67 tokens per second (10k requests per minute)
+		maxTokens     = 10000.0
+	)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := ClientIP(r)
+
+		mu.Lock()
+		client, exists := limiters[ip]
+		now := time.Now()
+
+		if !exists {
+			client = &clientLimiter{
+				tokens:    maxTokens,
+				lastCheck: now,
+			}
+			limiters[ip] = client
+		} else {
+			// Replenish tokens based on elapsed time
+			elapsed := now.Sub(client.lastCheck).Seconds()
+			client.tokens += elapsed * ratePerSecond
+			if client.tokens > maxTokens {
+				client.tokens = maxTokens
+			}
+			client.lastCheck = now
+		}
+
+		if client.tokens >= 1.0 {
+			client.tokens -= 1.0
+			mu.Unlock()
+			next.ServeHTTP(w, r)
+		} else {
+			mu.Unlock()
+			WriteError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "rate limit exceeded. Maximum 10,000 requests per minute allowed.")
+		}
+	})
 }

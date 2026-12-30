@@ -4,7 +4,6 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Plug } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
-import { Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
 import { FieldError, FieldHint, Label } from '@/components/ui/Label';
 import { ApiError, api } from '@/lib/api';
@@ -13,9 +12,10 @@ import type { ChannelKind } from '@/lib/types';
 interface Props {
   studioId: string;
   kind: ChannelKind;
+  showToast: (msg: string) => void;
 }
 
-export function ConnectMetaChannel({ studioId, kind }: Props) {
+export function ConnectMetaChannel({ studioId, kind, showToast }: Props) {
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const [externalId, setExternalId] = useState('');
@@ -48,6 +48,7 @@ export function ConnectMetaChannel({ studioId, kind }: Props) {
       setExternalId('');
       setDisplayHandle('');
       setAccessToken('');
+      showToast(`${label} channel connected successfully.`);
       router.refresh();
     } catch (err) {
       if (err instanceof ApiError) setError(err.message);
@@ -60,7 +61,10 @@ export function ConnectMetaChannel({ studioId, kind }: Props) {
   if (!mounted) return null;
 
   return (
-    <Card title={`Connect ${label}`} subtitle={`Direct via Meta Graph API. Tokens are encrypted at rest.`}>
+    <div className="space-y-4">
+      <p className="text-sm text-[color:var(--text-secondary,#6b6862)]">
+        Direct via Meta Graph API. Tokens are encrypted at rest.
+      </p>
       <form onSubmit={onSubmit} className="space-y-4">
         <div>
           <Label htmlFor="externalId">{idLabel}</Label>
@@ -108,6 +112,6 @@ export function ConnectMetaChannel({ studioId, kind }: Props) {
           Connect {label}
         </Button>
       </form>
-    </Card>
+    </div>
   );
 }

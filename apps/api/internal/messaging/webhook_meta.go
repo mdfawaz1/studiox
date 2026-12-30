@@ -4,9 +4,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,8 +19,8 @@ import (
 
 // MetaWebhookHandler exposes:
 //
-//   GET  /api/v1/webhooks/meta/whatsapp   — Meta verification handshake
-//   POST /api/v1/webhooks/meta/whatsapp   — inbound events (messages, statuses)
+//	GET  /api/v1/webhooks/meta/whatsapp   — Meta verification handshake
+//	POST /api/v1/webhooks/meta/whatsapp   — inbound events (messages, statuses)
 //
 // Both endpoints are single, app-level (one Meta App = one webhook URL = many
 // connected studios). Studio-level routing happens via the phone_number_id in
@@ -41,8 +41,20 @@ func NewMetaWebhookHandler(svc *Service, verifyToken, appSecret string, log *slo
 	}
 }
 
-// GET handler: Meta sends ?hub.mode=subscribe&hub.verify_token=X&hub.challenge=Y
-// We echo `hub.challenge` if `hub.verify_token` matches our configured token.
+// Verify godoc
+//
+//	@Summary		Meta webhook verification handshake
+//	@Description	Handles Meta's webhook subscription handshake: echoes back `hub.challenge` if `hub.mode=subscribe` and `hub.verify_token` matches our configured token, otherwise responds 403. Authenticated via the verify_token query param rather than a signature — no session/API-key auth.
+//	@Tags			Webhooks
+//	@Produce		plain
+//	@Param			hub.mode			query		string	true	"Must be 'subscribe'"
+//	@Param			hub.verify_token	query		string	true	"Must match the configured verify token"
+//	@Param			hub.challenge		query		string	true	"Echoed back on success"
+//	@Success		200					{string}	string	"hub.challenge value"
+//	@Failure		403					{string}	string	"mode or token mismatch"
+//	@Router			/api/v1/webhooks/meta/whatsapp [get]
+//	@Router			/api/v1/webhooks/meta/messenger [get]
+//	@Router			/api/v1/webhooks/meta/instagram [get]
 func (h *MetaWebhookHandler) Verify(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	mode := q.Get("hub.mode")
@@ -56,14 +68,108 @@ func (h *MetaWebhookHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain")
-	_, _ = w.Write([]byte(challenge))
+	_, _ = w.Write([]byte(challenge)) // #nosec G705 -- Meta's webhook verification protocol requires echoing hub.challenge verbatim; Content-Type: text/plain means it's never interpreted as HTML/JS regardless of content
 }
 
-// POST handler: receive WhatsApp events. Verify HMAC, parse, dispatch to service.
-// We always 200 to Meta even on internal errors so they don't retry forever
-// (errors are logged on our side).
+// HandleDataDeletion godoc
+//
+//	@Summary		Meta data deletion callback
+//	@Description	Handles Meta's GDPR/CCPA data-deletion request callback: decodes the `signed_request` payload and acknowledges it with a confirmation URL. The signed request's HMAC is verified with the app secret (invalid -> 400). It only acknowledges: no data is deleted. No session/API-key auth — this is an unauthenticated callback URL configured in the Meta App dashboard.
+//	@Tags			Webhooks
+//	@Accept			json
+//	@Produce		json
+//	@Success		200	{object}	map[string]interface{}
+//	@Router			/api/v1/webhooks/meta/data-deletion [post]
+func (h *MetaWebhookHandler) HandleDataDeletion(w http.ResponseWriter, r *http.Request) {
+	log := logger.FromCtx(r.Context(), h.log).With("webhook", "meta_data_deletion")
+
+	var req struct {
+		SignedRequest string `json:"signed_request"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		log.Error("decode request", "err", err)
+		httpx.JSON(w, http.StatusOK, map[string]string{"url": ""})
+		return
+	}
+
+	if req.SignedRequest == "" {
+		log.Warn("no signed request provided")
+		httpx.JSON(w, http.StatusOK, map[string]string{"url": ""})
+		return
+	}
+
+	// Verify the signed request (format: base64url(signature).base64url(payload),
+	// signature = HMAC-SHA256(payload part, app secret)) before trusting anything in it.
+	userID, ok := verifyMetaSignedRequest(req.SignedRequest, h.appSecret)
+	if !ok {
+		log.Warn("data deletion request has an invalid signature, rejecting")
+		httpx.WriteError(w, http.StatusBadRequest, "invalid_request", "invalid signed request")
+		return
+	}
+
+	// Acknowledge only. This does not delete anything: Meta's user_id is an
+	// app-scoped id that doesn't map to our per-channel contact ids, so deletion
+	// still has to be handled manually per DATA_DELETION_PROCEDURES.md. The raw
+	// signed request is deliberately not logged (it contains personal data).
+	log.Info("verified data deletion request received", "meta_user_id", userID)
+
+	sum := sha256.Sum256([]byte(userID))
+	httpx.JSON(w, http.StatusOK, map[string]string{
+		"url":               "https://1herosocial.ai/privacy",
+		"confirmation_code": hex.EncodeToString(sum[:8]),
+	})
+}
+
+// verifyMetaSignedRequest validates a Facebook signed_request and returns the
+// user_id inside it. Meta base64url-encodes both parts (with or without padding).
+func verifyMetaSignedRequest(signed, secret string) (userID string, ok bool) {
+	if secret == "" {
+		return "", false
+	}
+	parts := strings.Split(signed, ".")
+	if len(parts) != 2 {
+		return "", false
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[0], "="))
+	if err != nil {
+		return "", false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(parts[1]))
+	if subtle.ConstantTimeCompare(sig, mac.Sum(nil)) != 1 {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return "", false
+	}
+	var payload struct {
+		Algorithm string `json:"algorithm"`
+		UserID    string `json:"user_id"`
+	}
+	if json.Unmarshal(raw, &payload) != nil || payload.UserID == "" {
+		return "", false
+	}
+	if payload.Algorithm != "" && !strings.EqualFold(payload.Algorithm, "HMAC-SHA256") {
+		return "", false
+	}
+	return payload.UserID, true
+}
+
+// Receive godoc
+//
+//	@Summary		Receive inbound Meta webhook events
+//	@Description	Receives inbound WhatsApp/Messenger/Instagram events from Meta. Verifies the `X-Hub-Signature-256` HMAC (using the studio's custom app secret if one is configured, falling back to the app-level secret) before dispatching messages/statuses to the messaging service. Always responds 200 (even on internal errors) so Meta doesn't retry indefinitely; errors are logged server-side. No session/API-key auth — authenticated via the HMAC signature header instead.
+//	@Tags			Webhooks
+//	@Accept			json
+//	@Produce		json
+//	@Success		200	{object}	map[string]interface{}
+//	@Failure		400	{string}	string	"bad request body"
+//	@Failure		401	{string}	string	"invalid signature"
+//	@Router			/api/v1/webhooks/meta/whatsapp [post]
+//	@Router			/api/v1/webhooks/meta/messenger [post]
+//	@Router			/api/v1/webhooks/meta/instagram [post]
 func (h *MetaWebhookHandler) Receive(w http.ResponseWriter, r *http.Request) {
-	fmt.Printf("DEBUG: MetaWebhookHandler.Receive received POST request\n")
 	log := logger.FromCtx(r.Context(), h.log).With("webhook", "meta_messaging")
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, 5<<20)) // 5 MB cap
@@ -73,16 +179,61 @@ func (h *MetaWebhookHandler) Receive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.verifySignature(r.Header.Get("X-Hub-Signature-256"), body) {
-		log.Warn("invalid signature on meta webhook — rejecting")
-		http.Error(w, "bad signature", http.StatusUnauthorized)
-		return
+	var payload channels.MetaWebhookPayload
+	_ = json.Unmarshal(body, &payload) // unmarshal first to check for custom secret
+
+	// Try to find the external ID of the channel from the webhook entries.
+	var externalID string
+	var kind ChannelKind = KindWhatsAppMeta
+
+	for _, entry := range payload.Entry {
+		if payload.Object == "whatsapp_business_account" {
+			kind = KindWhatsAppMeta
+			for _, change := range entry.Changes {
+				if change.Field == "messages" {
+					externalID = change.Value.Metadata.PhoneNumberID
+					break
+				}
+			}
+			if externalID == "" {
+				externalID = entry.ID
+			}
+		} else if payload.Object == "instagram" || payload.Object == "page" {
+			if payload.Object == "page" {
+				kind = KindMessengerMeta
+			} else {
+				kind = KindInstagramMeta
+			}
+			for _, m := range entry.Messaging {
+				if m.Recipient.ID != "" {
+					externalID = m.Recipient.ID
+					break
+				}
+				if m.Sender.ID != "" {
+					externalID = m.Sender.ID
+					break
+				}
+			}
+		}
+		if externalID != "" {
+			break
+		}
 	}
 
-	var payload channels.MetaWebhookPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
-		log.Error("decode payload", "err", err, "body", string(body))
-		httpx.JSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+	secretToUse := h.appSecret
+	if externalID != "" {
+		channel, err := h.svc.repo.GetChannelByExternalID(r.Context(), kind, externalID)
+		if err == nil && channel != nil {
+			customSecret, err := h.svc.repo.GetStudioMetaAppSecret(r.Context(), channel.StudioID)
+			if err == nil && customSecret != "" {
+				secretToUse = customSecret
+			}
+		}
+	}
+
+	if !h.verifySignature(r.Header.Get("X-Hub-Signature-256"), body, secretToUse) {
+		log.Warn("invalid signature on meta webhook — rejecting")
+		http.Error(w, "bad signature", http.StatusUnauthorized)
 		return
 	}
 
@@ -138,8 +289,8 @@ func (h *MetaWebhookHandler) Receive(w http.ResponseWriter, r *http.Request) {
 
 // verifySignature: Meta signs the raw body with HMAC-SHA256 using the App
 // Secret. Header format: "sha256=<hex>". Constant-time compare.
-func (h *MetaWebhookHandler) verifySignature(header string, body []byte) bool {
-	if h.appSecret == "" {
+func (h *MetaWebhookHandler) verifySignature(header string, body []byte, secret string) bool {
+	if secret == "" {
 		// Misconfiguration: refuse rather than silently accept.
 		return false
 	}
@@ -150,7 +301,7 @@ func (h *MetaWebhookHandler) verifySignature(header string, body []byte) bool {
 	if err != nil {
 		return false
 	}
-	mac := hmac.New(sha256.New, []byte(h.appSecret))
+	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)
 	expected := mac.Sum(nil)
 	return subtle.ConstantTimeCompare(provided, expected) == 1

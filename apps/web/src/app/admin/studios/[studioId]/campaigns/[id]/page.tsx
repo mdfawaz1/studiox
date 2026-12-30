@@ -1,170 +1,76 @@
-import Link from 'next/link';
-import { Zap } from 'lucide-react';
-import { Badge } from '@/components/ui/Badge';
-import { Card } from '@/components/ui/Card';
-import { EmptyState } from '@/components/ui/EmptyState';
-import { serverFetch } from '@/lib/auth';
-import { formatDate, formatDateTime } from '@/lib/datetime';
-import type { Campaign, Lead } from '@/lib/types';
-import { CopyLink } from '../CopyLink';
-import { CampaignActions } from './actions';
-import { CampaignPlansEditor } from './CampaignPlansEditor';
+import type { Metadata } from 'next';
+import { notFound, unstable_rethrow } from 'next/navigation';
+import { cache } from 'react';
+import { requireSession, serverFetch } from '@/lib/auth';
+import type { Campaign, Lead, Studio } from '@/lib/types';
+import { CampaignDetail } from './CampaignDetail';
+import { STAGES, type CampaignLeads, type StageCounts } from './data';
 
-const statusTone = {
-  new: 'info',
-  contacted: 'brand',
-  trial_booked: 'warning',
-  member: 'success',
-  dropped: 'neutral',
-} as const;
+// Whether PATCH …/campaigns/{id} takes name, slug and description. The real Go handler
+// (apps/api/internal/leads/http.go patchCampaign) only reads `fitnessPlans` and `active` from the
+// request body — name/slug/description have no effect yet — so "Edit details" stays hidden. Turn
+// this on once the backend adds support (see web-developer-handoff/BACKEND-NEEDS.md, 2.3).
+const PATCH_EDITS_DETAILS = false;
 
-export default async function CampaignDetailPage({
-  params,
-}: {
-  params: Promise<{ studioId: string; id: string }>;
-}) {
-  const { studioId, id } = await params;
-  const [c, leadsResp] = await Promise.all([
-    serverFetch<Campaign>(`/api/v1/studios/${studioId}/campaigns/${id}`),
-    serverFetch<{ leads: Lead[]; total: number }>(
-      `/api/v1/studios/${studioId}/leads?campaignId=${id}&limit=10`,
-    ),
+/** null: no such campaign. */
+const getCampaign = cache(async (studioId: string, id: string): Promise<Campaign | null> => {
+  try {
+    return await serverFetch<Campaign>(`/api/v1/studios/${studioId}/campaigns/${id}`);
+  } catch (e) {
+    unstable_rethrow(e);
+    if (e instanceof Error && /: 404$/.test(e.message)) return null;
+    throw e;
+  }
+});
+
+/** The business's name and slug: from the person's own session, else read. */
+const getBusiness = cache(async (studioId: string): Promise<{ name: string; slug: string }> => {
+  const me = await requireSession();
+  if (me.studioId === studioId && me.studio) return { name: me.studio.name, slug: me.studio.slug };
+  try {
+    const s = await serverFetch<Studio>(`/api/v1/me/studios/${studioId}`);
+    return { name: s.name ?? '', slug: s.slug ?? '' };
+  } catch (e) {
+    unstable_rethrow(e);
+    return { name: '', slug: '' };
+  }
+});
+
+/** Stage counts over all the campaign's leads, and the ten newest. */
+async function loadLeads(studioId: string, campaignId: string): Promise<CampaignLeads> {
+  const url = `/api/v1/studios/${studioId}/leads?campaignId=${encodeURIComponent(campaignId)}`;
+  // Six one-row reads for the stage counts: GET /leads/stats doesn't take campaignId, so counting from
+  // it would silently include the whole studio's leads instead of just this campaign's.
+  const [newest, byStage] = await Promise.all([
+    serverFetch<{ leads?: Lead[]; total?: number }>(`${url}&limit=10`),
+    Promise.all(STAGES.map((s) => serverFetch<{ total?: number }>(`${url}&status=${s}&limit=1`))),
   ]);
+  const recent = Array.isArray(newest.leads) ? newest.leads : [];
+  const counts = Object.fromEntries(STAGES.map((s, i) => [s, byStage[i]?.total ?? 0])) as StageCounts;
+  return { total: newest.total ?? recent.length, counts, recent };
+}
 
+type Params = { params: Promise<{ studioId: string; id: string }> };
+
+export async function generateMetadata({ params }: Params): Promise<Metadata> {
+  const { studioId, id } = await params;
+  const [campaign, business] = await Promise.all([getCampaign(studioId, id), getBusiness(studioId)]);
+  return { title: [campaign?.name ?? 'Campaign not found', business.name].filter(Boolean).join(' · ') };
+}
+
+export default async function CampaignDetailPage({ params }: Params) {
+  const { studioId, id } = await params;
+  const [campaign, business, leads] = await Promise.all([
+    getCampaign(studioId, id),
+    getBusiness(studioId),
+    loadLeads(studioId, id),
+  ]);
+  if (!campaign) notFound();
   return (
-    <div className="space-y-6">
-      {/* Premium Glass Header */}
-      <div
-        className="relative overflow-hidden rounded-[26px] border border-white/30 p-6 backdrop-blur-2xl dark:border-white/5"
-        style={{
-          background: 'linear-gradient(135deg, rgba(255,255,255,0.30) 0%, rgba(237,233,254,0.22) 60%, rgba(219,234,254,0.20) 100%)',
-          boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.2), 0 8px 32px rgba(139,92,246,0.07)',
-        }}
-      >
-        <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-brand-500/10 blur-[70px]" />
-        
-        <div className="relative flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-4">
-            <div className="grid h-12 w-12 place-items-center rounded-2xl bg-gradient-to-br from-brand-500 to-violet-600 text-white shadow-lg shadow-brand-500/25">
-              <Zap className="h-6 w-6" />
-            </div>
-            <div>
-              <div className="flex items-center gap-3">
-                <h1 className="text-2xl font-black tracking-tight text-zinc-900 dark:text-white">{c.name}</h1>
-                <Badge tone={c.active ? 'success' : 'neutral'} className="rounded-xl px-2.5 py-0.5 text-[10px] font-black uppercase tracking-widest shadow-sm">
-                  {c.active ? 'Active' : 'Inactive'}
-                </Badge>
-              </div>
-              <p className="mt-1 text-sm font-medium text-zinc-500 dark:text-zinc-400">
-                <span className="font-mono text-xs">/{c.slug}</span> · Created {formatDate(c.createdAt)}
-              </p>
-            </div>
-          </div>
-          <CampaignActions studioId={studioId} id={c.id} active={c.active} />
-        </div>
-      </div>
-
-      <div className="space-y-6">
-        <Card title="Share link" subtitle="Drop this URL in your Instagram bio, story, or ad.">
-          <CopyLink url={c.shareUrl} />
-        </Card>
-
-        <div className="grid gap-6 md:grid-cols-2">
-          <Card title="Fitness plans offered" subtitle="Edit the options that appear in the public dropdown.">
-            <CampaignPlansEditor
-              studioId={studioId}
-              campaignId={c.id}
-              studioSlug={c.studioSlug || ''}
-              campaignSlug={c.slug}
-              initialPlans={c.fitnessPlans}
-            />
-          </Card>
-
-          <Card title="Details">
-            <dl className="space-y-3 text-sm">
-              <div className="flex items-center justify-between">
-                <dt className="text-slate-500 dark:text-slate-400">Status</dt>
-                <dd>
-                  <Badge tone={c.active ? 'success' : 'neutral'}>
-                    {c.active ? 'Active' : 'Inactive'}
-                  </Badge>
-                </dd>
-              </div>
-              <div className="flex items-center justify-between">
-                <dt className="text-slate-500 dark:text-slate-400">Slug</dt>
-                <dd className="font-mono text-xs text-slate-700 dark:text-slate-300">/{c.slug}</dd>
-              </div>
-              <div className="flex items-center justify-between">
-                <dt className="text-slate-500 dark:text-slate-400">Created</dt>
-                <dd className="text-slate-700 dark:text-slate-300">
-                  {formatDateTime(c.createdAt)}
-                </dd>
-              </div>
-              {c.description && (
-                <div className="border-t border-slate-100 pt-3 text-slate-600 dark:border-slate-800/60 dark:text-slate-300">
-                  {c.description}
-                </div>
-              )}
-            </dl>
-          </Card>
-        </div>
-
-        <Card
-          title={`Recent leads (${leadsResp.total})`}
-          action={
-            <Link
-              href={`/admin/studios/${studioId}/leads?campaignId=${c.id}`}
-              className="text-sm font-medium text-[color:var(--brand,#7c3aed)] hover:underline"
-            >
-              View all →
-            </Link>
-          }
-          noPadding
-        >
-          {leadsResp.leads.length === 0 ? (
-            <EmptyState title="No submissions yet" description="Share the link above to start collecting leads." />
-          ) : (
-            <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50/50 text-left text-xs uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
-                <tr>
-                  <th className="px-6 py-3 font-medium">Name</th>
-                  <th className="px-6 py-3 font-medium">Email</th>
-                  <th className="px-6 py-3 font-medium">Plan</th>
-                  <th className="px-6 py-3 font-medium">Status</th>
-                  <th className="px-6 py-3 font-medium">Submitted</th>
-                </tr>
-              </thead>
-              <tbody>
-                {leadsResp.leads.map((l) => (
-                  <tr
-                    key={l.id}
-                    className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60 dark:border-slate-800/60 dark:hover:bg-slate-800/30"
-                  >
-                    <td className="px-6 py-3">
-                      <Link
-                        href={`/admin/studios/${studioId}/leads/${l.id}`}
-                        className="font-medium text-slate-900 hover:text-[color:var(--brand,#7c3aed)] dark:text-slate-100"
-                      >
-                        {l.name}
-                      </Link>
-                    </td>
-                    <td className="px-6 py-3 text-slate-600 dark:text-slate-300">{l.email}</td>
-                    <td className="px-6 py-3 text-slate-600 dark:text-slate-300">{l.fitnessPlan}</td>
-                    <td className="px-6 py-3">
-                      <Badge tone={statusTone[l.status]}>{l.status}</Badge>
-                    </td>
-                    <td className="px-6 py-3 text-slate-500 dark:text-slate-400">
-                      {formatDateTime(l.createdAt)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            </div>
-          )}
-        </Card>
-      </div>
-    </div>
+    <CampaignDetail
+      key={campaign.id}
+      studioId={studioId} studioSlug={campaign.studioSlug || business.slug} campaign={campaign} leads={leads}
+      canEditDetails={PATCH_EDITS_DETAILS}
+    />
   );
 }
