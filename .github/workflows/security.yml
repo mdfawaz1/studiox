@@ -1,0 +1,146 @@
+name: Security
+
+# platform-security-hardening group 5 — secret scanning, Go/Node
+# dependency vulnerability scanning, Go static analysis, and container
+# image scanning, blocking merge on any high-severity finding (task 5.3
+# via each job's own non-zero exit + branch-protection "required checks").
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+jobs:
+  shellcheck:
+    name: Shellcheck (deploy/*.sh)
+    # disaster-recovery-automation task 1.1 — static analysis over every
+    # deploy script, including the restore/sync/heartbeat scripts this
+    # change adds, so a quoting/word-splitting bug is caught before any
+    # unit or integration job even runs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ludeeus/action-shellcheck@master
+        with:
+          scandir: "./deploy"
+          severity: warning
+
+  backup-encryption-check:
+    name: Backup encryption round-trip (task 6.4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./deploy/backup_encryption_check.sh
+
+  retention-policy-check:
+    name: Retention keep-set unit check (disaster-recovery-automation 5.3/5.4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./deploy/retention_policy_check.sh
+
+  backup-heartbeat-threshold-check:
+    name: Backup heartbeat threshold unit check (disaster-recovery-automation 6.4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./deploy/backup_heartbeat_threshold_check.sh
+
+  deploy-dry-run-check:
+    name: deploy.sh --dry-run check (multi-instance-high-availability 6.2)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./deploy/deploy_dry_run_check.sh
+
+  secret-scan:
+    name: Secret scanning (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  go-vuln-scan:
+    name: Go dependency vulnerabilities (govulncheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api/go.mod
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: govulncheck ./...
+        working-directory: apps/api
+
+  go-static-analysis:
+    name: Go static analysis (gosec)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api/go.mod
+      # -severity medium -confidence medium + exit-code 1 on anything of
+      # medium+ confidence/severity is gosec's own merge-blocking behavior
+      # (task 5.3) — no custom wrapper script needed (see task 5.4's note).
+      # Without these flags gosec blocks on every LOW finding too (e.g. an
+      # ignored os.Stderr.WriteString error return in a CLI tool), which is
+      # noise, not a real risk.
+      - run: go install github.com/securego/gosec/v2/cmd/gosec@latest
+      - run: gosec -severity medium -confidence medium -exclude-dir=node_modules ./...
+        working-directory: apps/api
+
+  npm-audit:
+    name: pnpm audit (production deps)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.10.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # This is a pnpm workspace (root pnpm-lock.yaml, no package-lock.json
+      # anywhere) — plain `npm audit` fails immediately with ENOLOCK, it
+      # never actually scanned anything. `pnpm audit` always audits the
+      # whole workspace lockfile regardless of cwd, which is correct here —
+      # it also covers apps/wa-web and apps/tg-web, not just apps/web.
+      # --prod scopes it to what's actually shipped/deployed: dev-only
+      # tooling (eslint and its plugins) never runs against untrusted input
+      # and isn't part of any deployed artifact, so it shouldn't block merges.
+      - run: pnpm audit --audit-level=high --prod
+
+  container-scan:
+    name: Container image scanning (Trivy)
+    runs-on: ubuntu-latest
+    needs: []
+    steps:
+      - uses: actions/checkout@v4
+      # apps/api/Dockerfile and apps/web/Dockerfile are stale, unused
+      # duplicates (not touched since before the Bifrost/security-hardening
+      # work) — the real deploy (deploy/docker-compose.yml) builds from
+      # deploy/api.Dockerfile and deploy/web.Dockerfile with the repo root
+      # as context, since both COPY paths like "apps/api/go.mod" assume
+      # that root. Building apps/api/Dockerfile with context apps/api (as
+      # this job previously did) fails immediately — it was never actually
+      # exercised before this fix.
+      - name: Build API image
+        run: docker build -t projectx-api:ci -f deploy/api.Dockerfile .
+      - name: Scan API image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: projectx-api:ci
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Build web image
+        run: docker build -t projectx-web:ci -f deploy/web.Dockerfile .
+      - name: Scan web image
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: projectx-web:ci
+          severity: HIGH,CRITICAL
+          exit-code: "1"

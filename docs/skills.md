@@ -45,6 +45,7 @@ We are building it in **levels** that ladder up to the SRS phases:
 | Logs | `slog` (Go), JSON | Always include `request_id`, `tenant_id` (when present) |
 | Tests | `testify` + **testcontainers-go** for DB | Real Postgres in CI, no mocks for DB |
 | Lint | `golangci-lint` (Go), ESLint + Prettier + `prettier-plugin-tailwindcss` (TS) | |
+| API docs | **swaggo/swag** comment annotations → OpenAPI 2.0, served via `swaggo/http-swagger` at `/swagger/index.html` | `@Summary`/`@Router`/etc. comments live directly above each handler; `make swagger` regenerates `apps/api/docs/`. See §5 URLs. |
 
 ---
 
@@ -339,11 +340,19 @@ cp apps/web/.env.local.example apps/web/.env.local
 | `make migrate-new name=add_xxx` | New SQL migration |
 | `make test` | `go test ./...` |
 | `make lint` | `go vet` + `pnpm -r lint` |
+| `make swagger` | Regenerate the OpenAPI spec from handler comments (see below) |
 | `make db-down` | Stop Postgres |
 
 ### URLs
 
 - API: http://localhost:8080 (health: `/health`)
+- API docs (Swagger UI): http://localhost:8080/swagger/index.html — generated
+  from `// @Summary` / `@Router` etc. comments above each handler via
+  `swaggo/swag`. Run `make swagger` after adding or changing a route, then
+  restart the API (or let `air` pick it up) so `apps/api/docs/docs.go`
+  reflects the change. The generated files under `apps/api/docs/` are
+  committed (docs.go is imported by `cmd/server/main.go`); `swagger.json` has
+  a `.gitignore` carve-out since the repo blanket-ignores `*.json`.
 - Web app: http://localhost:3000
   - **`/login`** — single login URL for *both* roles. The JWT determines
     where each user lands. (We had `/s/<slug>/login` briefly — deleted; one
@@ -475,7 +484,7 @@ ready for IG / Messenger / X. **Direct Meta WhatsApp Cloud API**, no BSP.
 
 | Surface | Endpoints |
 |---|---|
-| Public webhook | `GET/POST /api/v1/webhooks/meta/whatsapp` (verify + receive) |
+| Public webhook | `GET/POST /api/v1/webhooks/meta/whatsapp` (verify + receive)<br>`POST /api/v1/webhooks/telegram/:botID` (one URL per connected bot — see below) |
 | Studio-scoped REST | `/api/v1/studios/:id/messaging/channels` (GET/POST/DELETE)<br>`/conversations` (GET, list+filter)<br>`/conversations/:id` (GET)<br>`/conversations/:id/messages` (GET, POST, paginated)<br>`/conversations/:id/read` (POST)<br>`/stream` (SSE — live updates) |
 
 **Architecture invariants for messaging (don't break):**
@@ -503,6 +512,24 @@ ready for IG / Messenger / X. **Direct Meta WhatsApp Cloud API**, no BSP.
   collapses Meta's webhook retries.
 - See [`docs/SETUP_META_WHATSAPP.md`](SETUP_META_WHATSAPP.md) for the
   one-time Meta App setup + per-studio onboarding.
+- **Telegram has two channel kinds** — they're independent, a studio can run
+  either or both:
+  - `telegram` (bot, `internal/messaging/channels/telegram.go` +
+    `webhook_telegram.go`): no shared platform app or App Review, each
+    studio's bot gets its own webhook URL keyed by the bot's public numeric
+    ID (never the bot token itself — see the comment on
+    `TelegramWebhookHandler`). Authenticity via Telegram's
+    `X-Telegram-Bot-Api-Secret-Token` header against a per-channel secret
+    generated at connect time. See [`docs/SETUP_TELEGRAM.md`](SETUP_TELEGRAM.md).
+  - `telegram_mtproto` (QR-linked personal account, `apps/tg-web` +
+    `webhook_tg_web.go`): architecturally the Telegram equivalent of
+    `whatsapp_web` — a Node microservice (`teleproto`, GramJS's maintained
+    fork) holds the MTProto session, Go proxies to it the same way it
+    proxies to wa-web. Unlike wa-web's Baileys auth (multi-file state on a
+    Docker volume), a GramJS session is a single string, so Postgres
+    (encrypted, `access_token_enc`) is the source of truth tg-web rehydrates
+    from on restart — no volume. See
+    [`docs/SETUP_TELEGRAM_QR.md`](SETUP_TELEGRAM_QR.md).
 - **Adding more channels (Instagram / Messenger / X)** — the plan is in
   [`docs/MESSAGING_NEXT_CHANNELS.md`](MESSAGING_NEXT_CHANNELS.md). Don't
   start until WhatsApp has been validated with a real studio for a couple
@@ -546,5 +573,5 @@ deploy/deploy.sh`. That's it.
 
 - [ ] Domain + TLS (currently HTTP-only on the EC2 IP)
 - [ ] CI/CD (currently manual `bash deploy/deploy.sh` on the box)
-- [ ] Backups → S3 (currently local-disk only)
+- [x] Backups → S3 (DB nightly via `backup.sh`, uploads/WhatsApp-auth nightly via `backup_volumes.sh`, quarterly restore drill via `restore_test.sh` — see `docs/disaster-recovery.md`)
 - [ ] L2 scope kickoff: multi-vendor, lead status workflow polish, channel integrations

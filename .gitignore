@@ -1,15 +1,38 @@
-# Env / secrets
+# Env / secrets — NEVER commit these
 .env
 .env.local
 .env.*.local
+.env.production
+.env.staging
+.env.backup
+.env.bak
+deploy/.env.backup
+deploy/.env.*.backup
+deploy/.env.domain.backup
+deploy/.env.*
 /secrets/
 *.pem
 *.key
+*.p12
+*.pfx
+*credentials*.json
+*service-account*.json
 
 # Production deploy state — created on the EC2 box, never committed
 deploy/.env
-deploy/secrets/
+deploy/secrets/*
 deploy/backups/
+
+# Terraform (multi-instance-high-availability) — real values and state,
+# never committed. terraform.tfvars.example (the template) and
+# .terraform.lock.hcl (provider version pins — Terraform's own
+# recommendation is to commit this one) both stay tracked.
+deploy/terraform/.terraform/
+deploy/terraform/terraform.tfvars
+deploy/terraform/*.auto.tfvars
+deploy/terraform/*.tfstate
+deploy/terraform/*.tfstate.*
+deploy/terraform/tfplan*
 
 # Node
 node_modules/
@@ -27,6 +50,10 @@ apps/api/tmp/
 *.out
 coverage.txt
 
+# Python (apps/ocr-service)
+__pycache__/
+*.pyc
+
 # OS / editor
 .DS_Store
 .idea/
@@ -35,6 +62,46 @@ coverage.txt
 
 # Docker volumes (if mounted locally)
 .docker-data/
-*.json
+
+# WhatsApp Web session auth (mounted as Docker volume in prod)
+apps/wa-web/auth/
+apps/wa-web/.wwebjs_cache/
+# Runtime debug log — real phone numbers/message previews, never commit
+apps/wa-web/*.log
 heroic-artifact-434914-d4-1b7152cf7bec.json
+# Exclude all json except package manifests
+*.json
+!apps/wa-web/package.json
+!apps/wa-web/package-lock.json
+!apps/tg-web/package.json
+!apps/tg-web/package-lock.json
+# Generated Swagger spec (make swagger) — no secrets, just route/schema metadata
+!apps/api/docs/swagger.json
+# Grafana dashboard definitions — no secrets, just panel/query config
+!deploy/grafana/provisioning/dashboards/*.json
 apps/api/secrets/
+.aider*
+
+# OpenSpec local planning artifacts
+openspec/
+.claude/skills/openspec-*/
+
+# Local dev artifacts
+dump.rdb
+ngrok.log
+
+# Impeccable (design skill) local working files
+apps/web/.impeccable/
+.impeccable/
+
+# Frontend design handoff reference (not part of the shipped app)
+web-developer-handoff/
+
+# Claude Code / GitHub config (already-tracked files stay tracked; this only stops new ones)
+.claude/
+.github/
+
+# Local-only: not part of the shared repo
+CLAUDE.md
+web-mock-demo.zip
+duplicate_test_import.csv

@@ -18,16 +18,22 @@ import (
 type EventKind string
 
 const (
-	EvtMessageReceived     EventKind = "message.received" // inbound from customer
-	EvtMessageSent         EventKind = "message.sent"     // outbound delivered to channel
-	EvtConversationUpdated EventKind = "conversation.updated"
+	EvtMessageReceived       EventKind = "message.received"       // inbound from customer
+	EvtMessageSent           EventKind = "message.sent"           // outbound delivered to channel
+	EvtMessageStatusUpdated  EventKind = "message.status_updated" // delivered/read/failed ack — see HandleStatus/HandleWAWebStatus
+	EvtConversationUpdated   EventKind = "conversation.updated"
+	EvtConversationEscalated EventKind = "conversation.escalated" // EscalateConversation just fired — see repo.go
+	EvtOutboundJobEnqueued   EventKind = "outbound_job.enqueued"
+	EvtWAWebBackfillDone     EventKind = "wa_web_backfill.done" // chat history import finished for a studio
 )
 
 type Event struct {
-	Kind           EventKind  `json:"kind"`
-	StudioID       uuid.UUID  `json:"studioId"`
-	ConversationID uuid.UUID  `json:"conversationId"`
-	MessageID      *uuid.UUID `json:"messageId,omitempty"`
+	Kind             EventKind  `json:"kind"`
+	StudioID         uuid.UUID  `json:"studioId"`
+	ConversationID   uuid.UUID  `json:"conversationId"`
+	MessageID        *uuid.UUID `json:"messageId,omitempty"`
+	ChannelAccountID *uuid.UUID `json:"channelAccountId,omitempty"` // set on EvtWAWebBackfillDone
+	Reason           string     `json:"reason,omitempty"`           // set on EvtConversationEscalated
 }
 
 func (e Event) JSON() string {
@@ -57,8 +63,12 @@ func NewInProcBus() *InProcBus {
 func (b *InProcBus) Publish(_ context.Context, evt Event) {
 	b.mu.RLock()
 	chans := b.subs[evt.StudioID]
-	pending := make([]chan Event, 0, len(chans))
+	globalChans := b.subs[uuid.Nil]
+	pending := make([]chan Event, 0, len(chans)+len(globalChans))
 	for _, c := range chans {
+		pending = append(pending, c)
+	}
+	for _, c := range globalChans {
 		pending = append(pending, c)
 	}
 	b.mu.RUnlock()
