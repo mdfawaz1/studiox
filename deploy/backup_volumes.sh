@@ -59,7 +59,11 @@ alert_and_exit() {
   exit 1
 }
 
+# Uploads and WhatsApp logins are private: readable by this user only.
+umask 077
 mkdir -p backups
+chmod 700 backups
+trap 'rm -f backups/*.tar.gz' EXIT
 TS=$(date -u +%Y%m%d_%H%M%SZ)
 
 # backup_one <label> <docker-volume-name>
@@ -79,20 +83,9 @@ backup_one() {
   crypto_encrypt "${plain}" "${out}" || alert_and_exit "encryption of ${label} backup failed"
   rm -f "${plain}"
 
-  # Retention: 14 days of every backup, then one per ISO week for 12
-  # more weeks instead of deleting everything past 14 days (disaster-
-  # recovery-automation task 5.2) — see docs/disaster-recovery.md and
-  # deploy/lib/retention.sh.
   shopt -s nullglob
-  local candidates=("backups/${label}"_*.tar.gz.enc)
+  prune_local "backups/${label}"_*.tar.gz.enc
   shopt -u nullglob
-  while IFS= read -r stale; do
-    [ -n "${stale}" ] || continue
-    rm -f "${stale}"
-    if [ -n "${S3_BUCKET:-}" ]; then
-      aws s3 rm "s3://${S3_BUCKET}/backups/${label}/$(basename "${stale}")" >/dev/null 2>&1 || true
-    fi
-  done < <(retention_to_delete 14 12 "$(date -u +%s)" "${candidates[@]}")
 
   echo "[$(date -u +%FT%TZ)] encrypted ${label} backup written: ${out} ($(stat -c%s "${out}") bytes)"
 
@@ -103,6 +96,10 @@ backup_one() {
     alert_and_exit "aws s3 cp to s3://${S3_BUCKET}/backups/${label}/$(basename "${out}") failed"
   fi
   echo "[$(date -u +%FT%TZ)] ${label} backup copied to s3://${S3_BUCKET}/backups/${label}/$(basename "${out}")"
+
+  # Retention in S3: 14 days of every backup, then one per ISO week for 12
+  # more weeks. See docs/disaster-recovery.md and lib/retention.sh.
+  prune_s3 "s3://${S3_BUCKET}/backups/${label}/"
 }
 
 backup_one "uploads" "projectx_uploads_data"

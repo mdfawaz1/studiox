@@ -86,3 +86,26 @@ retention_to_delete() {
     fi
   done
 }
+
+# prune_local <file...>
+# Keeps only the newest BACKUP_LOCAL_KEEP (default 3) of the given files on
+# this host. The long tiered history lives in S3: keeping it here as well
+# fills the disk. Names carry the timestamp, so name order is age order.
+prune_local() {
+  local keep="${BACKUP_LOCAL_KEEP:-3}"
+  [ "$#" -gt "${keep}" ] || return 0
+  printf '%s\n' "$@" | sort -r | tail -n +"$((keep + 1))" | while IFS= read -r f; do rm -f "${f}"; done
+}
+
+# prune_s3 <s3-prefix>
+# Applies the tiered policy to what is actually stored under the prefix.
+# A listing failure prunes nothing.
+prune_s3() {
+  local prefix="$1" listing stale
+  listing="$(aws s3 ls "${prefix}" | awk '{print $4}')" || return 0
+  # shellcheck disable=SC2086 # backup names never contain spaces
+  retention_to_delete 14 12 "$(date -u +%s)" ${listing} | while IFS= read -r stale; do
+    [ -n "${stale}" ] || continue
+    aws s3 rm "${prefix}${stale}" >/dev/null 2>&1 || echo "[$(date -u +%FT%TZ)] could not delete ${prefix}${stale}" >&2
+  done
+}

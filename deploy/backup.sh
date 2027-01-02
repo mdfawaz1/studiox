@@ -2,13 +2,15 @@
 #
 # Nightly Postgres backup. Writes a gzipped, AES-256-encrypted pg_dump to
 # deploy/backups/ (platform-security-hardening task 6.1 — the gzipped
-# dump is encrypted before it ever leaves the host), keeps the last 14
-# days, deletes older, then copies the encrypted dump offsite to S3
+# dump is encrypted before it ever leaves the host), keeps the newest few
+# on this host, then copies the encrypted dump offsite to S3
 # unconditionally (task 6.2 — this used to be skipped when S3_BUCKET
 # wasn't set; it is now a hard failure instead, since an unconfigured
 # offsite copy is a backup gap, not an optional feature) for disaster
 # recovery (reuses the same AWS_*/S3_BUCKET creds already used for
 # studio logo uploads — see deploy/.env.example).
+#
+# BACKUP_LOCAL_KEEP (default 3) sets how many copies stay on this host.
 #
 # BACKUP_ENCRYPTION_KEY (a long random passphrase, set once and kept
 # safe — losing it means the backups are unrecoverable) must be set in
@@ -100,22 +102,11 @@ docker run --rm --network projectx_backend --env-file .env postgres:18-alpine \
 crypto_encrypt "${PLAIN}" "${OUT}" || alert_and_exit "encryption failed"
 rm -f "${PLAIN}"
 
-# Retention: 14 days of every nightly backup, then a reduced one-per-
-# ISO-week tail for 12 more weeks instead of deleting everything past
-# 14 days (disaster-recovery-automation task 5.1) — see
-# docs/disaster-recovery.md and deploy/lib/retention.sh.
 # shellcheck source=lib/retention.sh
 . "${DEPLOY_DIR}/lib/retention.sh"
 shopt -s nullglob
-CANDIDATES=(backups/*.sql.gz.enc)
+prune_local backups/*.sql.gz.enc
 shopt -u nullglob
-while IFS= read -r stale; do
-  [ -n "${stale}" ] || continue
-  rm -f "${stale}"
-  if [ -n "${S3_BUCKET:-}" ]; then
-    aws s3 rm "s3://${S3_BUCKET}/backups/db/$(basename "${stale}")" >/dev/null 2>&1 || true
-  fi
-done < <(retention_to_delete 14 12 "$(date -u +%s)" "${CANDIDATES[@]}")
 
 echo "[$(date -u +%FT%TZ)] encrypted backup written: ${OUT} ($(stat -c%s "${OUT}") bytes)"
 
@@ -130,3 +121,7 @@ if ! aws s3 cp "${OUT}" "s3://${S3_BUCKET}/backups/db/$(basename "${OUT}")"; the
   alert_and_exit "aws s3 cp to s3://${S3_BUCKET}/backups/db/$(basename "${OUT}") failed"
 fi
 echo "[$(date -u +%FT%TZ)] backup copied to s3://${S3_BUCKET}/backups/db/$(basename "${OUT}")"
+
+# Retention in S3: 14 days of every nightly backup, then one per ISO week
+# for 12 more weeks. See docs/disaster-recovery.md and lib/retention.sh.
+prune_s3 "s3://${S3_BUCKET}/backups/db/"

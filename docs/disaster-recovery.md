@@ -24,7 +24,9 @@ slow-burn issues like a bad migration silently corrupting rows — and then at
 a reduced cadence of **one backup per ISO calendar week for 12 weeks beyond
 that** (98 days total), instead of deleting everything past 14 days. Each
 week's survivor is whichever backup from that week is oldest; everything
-past the 98-day window is deleted, both locally and from S3. This keeps a
+past the 98-day window is deleted from S3. The server itself keeps only the
+newest 3 of each (`BACKUP_LOCAL_KEEP`), so backups cannot fill its disk; to
+restore an older one, download it from S3 into `deploy/backups/` first. This keeps a
 longer-tail safety net (catching something that went unnoticed for months,
 not just weeks) while still bounding storage/S3 cost — not "keep everything
 forever." The keep-set logic lives in `deploy/lib/retention.sh`, shared by
