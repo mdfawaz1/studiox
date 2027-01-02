@@ -147,3 +147,5 @@ dig +short TXT _dmarc.1herosocial.ai                                  # p=reject
 **Next HSTS stages** (each one only after a quiet day): ~~`max-age=86400`~~ (live 29 Dec) → `604800` → `15552000` (6 months) → `31536000`. Add `includeSubDomains` only after checking DNS for any other sub-domain on plain HTTP. No `preload` for now.
 
 **Noted, not part of the report:** the FS8 landing page's own CSP blocks a Meta tracking script (`meta-capi-param-builder-clientjs` from jsdelivr/unpkg). That is a marketing-tracking issue in that app's CSP, unrelated to these changes.
+| 2 Jan 2027 | HSTS raised to 1 week (`max-age=604800`) (finding 2). Next step: 6 months, not before 9 Jan | header checked on all four hosts |
+| 2 Jan 2027 | External re-check. Fixed: 1 (bare IP refused), 2, 5, 8-11. Open: 3 (landing pages still allow `'unsafe-inline'`; main site's stricter policy is still report-only), 4 (DMARC reports still go to an unread mailbox, not yet `p=reject`), 6 (name servers are on Cloudflare but the four web records are DNS-only, so no WAF). Accept in writing: 7, 12, 13 | `curl -I`, `dig`, port test from outside (only 22, 80, 443 open) |
