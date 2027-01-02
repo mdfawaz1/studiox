@@ -68,10 +68,14 @@ alert_and_exit() {
   exit 1
 }
 
+# Backups hold personal data: readable by this user only, and no unencrypted or half-written file survives a failure.
+umask 077
 mkdir -p backups
+chmod 700 backups
 TS=$(date -u +%Y%m%d_%H%M%SZ)
 PLAIN="backups/${TS}.sql.gz"
 OUT="${PLAIN}.enc"
+trap 'rm -f "${PLAIN}"' EXIT
 
 # Run pg_dump from a throwaway client container against $POSTGRES_HOST —
 # NOT `docker compose exec postgres`, which runs pg_dump inside the local
@@ -82,8 +86,10 @@ OUT="${PLAIN}.enc"
 # every other prod-DB script in this repo's established pattern: a
 # postgres:18-alpine client on the same network, never the local
 # `postgres` service.
+# Row-level security is FORCEd on most tables, and pg_dump refuses to read them unless told to apply it.
+# app.bypass_rls is the policies' own "see every business" switch, so the dump still holds every row.
 docker run --rm --network projectx_backend --env-file .env postgres:18-alpine \
-  sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+  sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c app.bypass_rls=true" pg_dump --enable-row-security -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" "$POSTGRES_DB"' \
   | gzip > "${PLAIN}" || alert_and_exit "pg_dump/gzip failed"
 
 # Encrypt (task 6.1) — AES-256-CBC with a PBKDF2-derived key from
