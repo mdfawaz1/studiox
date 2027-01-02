@@ -109,7 +109,7 @@ func insert(ctx context.Context, q querier, e Entry) error {
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	`,
 		e.ActorUserID, nullStr(e.ActorRole), e.StudioID, e.Action, nullStr(e.TargetType), nullStr(e.TargetID),
-		metaJSON, nullStr(e.IP), nullStr(e.UserAgent), nullStr(e.Country), e.SessionID, e.Outcome,
+		string(metaJSON), nullStr(e.IP), nullStr(e.UserAgent), nullStr(e.Country), e.SessionID, e.Outcome,
 	)
 	if err != nil {
 		slog.Error("secaudit: insert failed", "action", e.Action, "err", err)

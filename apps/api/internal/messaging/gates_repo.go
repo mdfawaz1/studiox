@@ -169,10 +169,16 @@ func (r *Repo) InsertAITurn(ctx context.Context, t AITurn) error {
 	return nil
 }
 
-func marshalOrNil(v any) ([]byte, error) {
+// marshalOrNil returns JSON as a string (NULL for nil): with pgx's simple
+// protocol a []byte is sent as binary data, which a jsonb column rejects.
+func marshalOrNil(v any) (any, error) {
 	if v == nil {
 		return nil, nil
 	}
-	return json.Marshal(v)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
 }
 

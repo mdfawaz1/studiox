@@ -48,7 +48,7 @@ func (l *Logger) Log(ctx context.Context, studioID *uuid.UUID, actorUserID *uuid
 	_, err := l.pool.Exec(ctx, `
 		INSERT INTO audit_logs (studio_id, actor_user_id, action, metadata)
 		VALUES ($1, $2, $3, $4)
-	`, studioID, actorUserID, action, metaJSON)
+	`, studioID, actorUserID, action, string(metaJSON))
 	if err != nil {
 		slog.Error("audit log: insert failed", "action", action, "err", err)
 		return fmt.Errorf("insert audit log: %w", err)

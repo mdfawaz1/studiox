@@ -129,7 +129,7 @@ func (r *Repo) CopyPaymentRecordsForRetention(ctx context.Context, tx pgx.Tx, st
 			INSERT INTO retained_payment_records
 				(studio_id, stripe_customer_id, stripe_subscription_id, plan_tier, price_usd, period_start, period_end, raw_snapshot, retain_until)
 			VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8)
-		`, studioID, s.StripeCustomerID, s.StripeSubID, s.PlanTier, s.PriceUSD, s.CurrentPeriodEnd, snapshot, retainUntil)
+		`, studioID, s.StripeCustomerID, s.StripeSubID, s.PlanTier, s.PriceUSD, s.CurrentPeriodEnd, string(snapshot), retainUntil)
 		if err != nil {
 			return fmt.Errorf("insert retained payment record (studio_subscriptions): %w", err)
 		}
@@ -186,7 +186,7 @@ func (r *Repo) CopyPaymentRecordsForRetention(ctx context.Context, tx pgx.Tx, st
 			INSERT INTO retained_payment_records
 				(studio_id, stripe_customer_id, stripe_subscription_id, plan_tier, price_usd, period_start, period_end, raw_snapshot, retain_until)
 			VALUES ($1, '', $2, $3, $4, $5, $6, $7, $8)
-		`, studioID, s.PaymentID, s.PlanName, priceUSD, s.StartDate, s.ExpiryDate, snapshot, retainUntil)
+		`, studioID, s.PaymentID, s.PlanName, priceUSD, s.StartDate, s.ExpiryDate, string(snapshot), retainUntil)
 		if err != nil {
 			return fmt.Errorf("insert retained payment record (user_subscriptions): %w", err)
 		}
