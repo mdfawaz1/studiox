@@ -1036,7 +1036,7 @@ func (r *Repo) UpdateLead(ctx context.Context, studioID, id uuid.UUID, status Le
 	tag, err := tx.Exec(ctx, `
 		UPDATE leads
 		SET status = $3, notes = $4, contact_made = $5, hot_lead = $6, trial_purchased = $7,
-		    first_name = $8, last_name = $9, fitness_plan = $10, name = $11,
+		    first_name = $8, last_name = $9, fitness_plan = $10, name = COALESCE(NULLIF($11, ''), name),
 		    assigned_to = $12, trial_attended = $13, member_sold = $14, monthly_fee = $15,
 		    currency = $16, offer = $17, further_notes = $18, tags = $19,
 		    reminder_at = $20, reminder_note = $21, phone = $22, email = $23, updated_at = now(),

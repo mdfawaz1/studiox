@@ -776,6 +776,8 @@ type ListConversationsFilter struct {
 	// regardless of how many conversations the frontend has paged in so
 	// far, not just whichever page is currently loaded client-side.
 	Search *string
+	// LeadID limits the list to one lead's chats.
+	LeadID *uuid.UUID
 	Limit  int
 	Offset int
 }
@@ -800,6 +802,10 @@ func (r *Repo) ListConversations(ctx context.Context, studioID uuid.UUID, f List
 		} else {
 			cond += " AND c.escalated_at IS NULL"
 		}
+	}
+	if f.LeadID != nil {
+		args = append(args, *f.LeadID)
+		cond += fmt.Sprintf(" AND c.lead_id = $%d", len(args))
 	}
 	// Needed by both the count and the select below, so the join and the
 	// search condition live in one `fromJoins` fragment shared by both

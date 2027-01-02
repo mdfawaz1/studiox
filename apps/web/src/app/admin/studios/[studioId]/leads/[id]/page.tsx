@@ -4,11 +4,12 @@ import { SiteIcon } from '@/components/site/SiteIcon';
 import { Card } from '@/components/ui/Card';
 import { buttonClass } from '@/components/ui/Button';
 import { Badge, type BadgeTone } from '@/components/ui/Badge';
-import { serverFetch } from '@/lib/auth';
+import { requireSession, serverFetch } from '@/lib/auth';
 import { formatDateTime } from '@/lib/datetime';
-import type { Lead, MemberSubscription } from '@/lib/types';
+import type { Lead, MemberSubscription, Studio } from '@/lib/types';
 import { LeadEditor } from './editor';
 import { EditableContactField } from './EditableContactField';
+import { ChatToggle, LeadChat } from './LeadChat';
 
 const STATUS_LABEL: Record<string, string> = {
   active: 'Active',
@@ -25,6 +26,12 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   superseded: 'neutral',
   completed: 'info',
 };
+
+const FEE_SYMBOL: Record<string, string> = { SGD: 'S$', MYR: 'RM', INR: '₹' };
+
+function formatFee(amount: number, currency: string): string {
+  return `${FEE_SYMBOL[currency] ?? `${currency} `}${amount.toLocaleString('en-US')}`;
+}
 
 const CADENCE_UNIT: Record<string, string> = { day: 'Day', week: 'Week', month: 'Month', year: 'Year' };
 
@@ -48,17 +55,22 @@ export default async function LeadDetailPage({
   params: Promise<{ studioId: string; id: string }>;
 }) {
   const { studioId, id } = await params;
-  const [lead, subscriptionsRes] = await Promise.all([
+  const me = await requireSession();
+  const [lead, subscriptionsRes, studio] = await Promise.all([
     serverFetch<Lead>(`/api/v1/studios/${studioId}/leads/${id}`),
     serverFetch<{ subscriptions: MemberSubscription[] | null }>(`/api/v1/me/studios/${studioId}/leads/${id}/member-subscriptions`)
       .catch(() => ({ subscriptions: [] as MemberSubscription[] })),
+    // Only the chat's message box uses this; the page still works without it.
+    serverFetch<Studio>(me.role === 'super_admin' ? `/api/v1/admin/studios/${studioId}` : `/api/v1/me/studios/${studioId}`).catch(() => undefined),
   ]);
+  const myName = me.username || me.email.split('@')[0] || '';
   // Defensive fallback even after the backend fix (Go marshals a nil slice
   // as JSON null, not []) — don't let a future endpoint with the same gap
   // crash this page again.
   const subscriptions = subscriptionsRes.subscriptions ?? [];
 
   return (
+    <LeadChat studioId={studioId} lead={{ id: lead.id, name: lead.name, phone: lead.phone }} studio={studio} me={{ id: me.id, name: myName.charAt(0).toUpperCase() + myName.slice(1) }}>
     <div className="space-y-6">
       {/* Premium Glass Header */}
       <div
@@ -82,15 +94,19 @@ export default async function LeadDetailPage({
               </p>
             </div>
           </div>
-          <Link href={`/admin/studios/${studioId}/leads`} className={buttonClass('secondary', 'md')}>
-            <ArrowLeft className="h-4 w-4" />
-            Back to Leads
-          </Link>
+          <div className="flex flex-wrap gap-2.5">
+            <ChatToggle />
+            <Link href={`/admin/studios/${studioId}/leads`} className={buttonClass('secondary', 'md')}>
+              <ArrowLeft className="h-4 w-4" />
+              Back to Leads
+            </Link>
+          </div>
         </div>
       </div>
 
-      <div className="grid gap-6 md:grid-cols-3">
-        <div className="space-y-6 md:col-span-2">
+      {/* One column while the chat is open, until there is room for both beside it. */}
+      <div className="grid gap-6 md:grid-cols-3 group-data-[chat=open]:grid-cols-1 min-[1800px]:group-data-[chat=open]:grid-cols-3">
+        <div className="space-y-6 md:col-span-2 group-data-[chat=open]:col-span-1 min-[1800px]:group-data-[chat=open]:col-span-2">
           <Card title="Contact details">
             <dl className="grid grid-cols-2 gap-x-6 gap-y-5 text-sm">
               <EditableContactField studioId={studioId} leadId={id} label="Email" field="email" value={lead.email} />
@@ -100,8 +116,8 @@ export default async function LeadDetailPage({
               {lead.glofoxMemberId && <Field label="Glofox Member ID" value={lead.glofoxMemberId} />}
               <Field label="Assigned to" value={lead.assignedTo ?? ''} />
               <Field label="Offer" value={lead.offer ?? ''} />
-              <Field label="Monthly membership fee" value={lead.monthlyFee ? `$${lead.monthlyFee}` : '—'} />
-              <Field label="Predicted Revenue Won" value={lead.monthlyFee ? `$${lead.monthlyFee * 9}` : '—'} />
+              <Field label="Monthly membership fee" value={lead.monthlyFee ? formatFee(lead.monthlyFee, lead.currency || 'SGD') : '—'} />
+              <Field label="Predicted Revenue Won" value={lead.monthlyFee ? formatFee(lead.monthlyFee * 9, lead.currency || 'SGD') : '—'} />
               {lead.goals && <Field label="Goals" value={lead.goals} className="col-span-2" />}
               {lead.furtherNotes && <Field label="Further notes on Contact" value={lead.furtherNotes ?? ''} className="col-span-2" />}
             </dl>
@@ -168,6 +184,7 @@ export default async function LeadDetailPage({
         </div>
       </div>
     </div>
+    </LeadChat>
   );
 }
 

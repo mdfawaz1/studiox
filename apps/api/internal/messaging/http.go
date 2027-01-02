@@ -1225,6 +1225,15 @@ func (h *Handler) listConversations(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("search"); v != "" {
 		f.Search = &v
 	}
+	if v := q.Get("leadId"); v != "" {
+		// A malformed id is refused: ignoring it would answer with everybody's chats.
+		leadID, err := uuid.Parse(v)
+		if err != nil {
+			httpx.WriteError(w, http.StatusBadRequest, "bad_id", "invalid leadId")
+			return
+		}
+		f.LeadID = &leadID
+	}
 	list, total, err := h.svc.ListConversations(r.Context(), studioID, f)
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
@@ -1273,6 +1282,7 @@ type createConversationReq struct {
 	ChannelKind  ChannelKind `json:"channelKind"`
 	ContactValue string      `json:"contactValue"`
 	DisplayName  string      `json:"displayName"`
+	LeadID       *uuid.UUID  `json:"leadId,omitempty"`
 }
 
 // createConversation godoc
@@ -1297,7 +1307,19 @@ func (h *Handler) createConversation(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeJSON(w, r, &req) {
 		return
 	}
+	if req.LeadID != nil {
+		var found bool
+		if err := h.svc.repo.Pool().QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM leads WHERE id = $1 AND studio_id = $2)`, *req.LeadID, studioID).Scan(&found); err != nil {
+			httpx.WriteError(w, http.StatusInternalServerError, "internal", "internal server error")
+			return
+		}
+		if !found {
+			httpx.WriteError(w, http.StatusBadRequest, "bad_lead", "that lead does not belong to this business")
+			return
+		}
+	}
 	conv, err := h.svc.CreateConversation(r.Context(), studioID, CreateConversationInput{
+		LeadID:       req.LeadID,
 		ChannelKind:  req.ChannelKind,
 		ContactValue: req.ContactValue,
 		DisplayName:  req.DisplayName,

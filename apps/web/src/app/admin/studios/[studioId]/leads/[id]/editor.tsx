@@ -234,6 +234,7 @@ export function LeadEditor({ studioId, lead }: { studioId: string; lead: Lead })
                 onChange={(e) => setCurrency(e.target.value)}
               >
                 <option value="SGD">SGD (S$)</option>
+                <option value="MYR">MYR (RM)</option>
                 <option value="INR">INR (₹)</option>
               </Select>
               <Input
